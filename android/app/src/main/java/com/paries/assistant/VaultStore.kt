@@ -90,6 +90,11 @@ class VaultStore(context: Context) {
         get() = prefs.getFloat("orb_opacity", 0.94f).coerceIn(0.45f, 1.0f)
         set(v) { prefs.edit().putFloat("orb_opacity", v.coerceIn(0.45f, 1.0f)).apply() }
 
+    /** Optional user-authorized Root (su) command access for Magisk/KernelSU rooted devices. */
+    var rootEnabled: Boolean
+        get() = prefs.getBoolean("root_enabled", false)
+        set(v) { prefs.edit().putBoolean("root_enabled", v).apply() }
+
     fun cycleVoice(): String {
         val ids = PariesVoices.ALL.map { it.id }
         val next = ids[(ids.indexOf(voice) + 1) % ids.size]

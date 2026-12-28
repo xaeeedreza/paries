@@ -151,8 +151,22 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestBasePermissions() {
-        val list = mutableListOf(Manifest.permission.RECORD_AUDIO)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) list.add(Manifest.permission.POST_NOTIFICATIONS)
+        val list = mutableListOf(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.CAMERA,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            list.add(Manifest.permission.POST_NOTIFICATIONS)
+            list.add(Manifest.permission.READ_MEDIA_IMAGES)
+            list.add(Manifest.permission.READ_MEDIA_VIDEO)
+            list.add(Manifest.permission.READ_MEDIA_AUDIO)
+        } else {
+            list.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            list.add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
         permLauncher.launch(list.toTypedArray())
     }
 }
@@ -910,6 +924,58 @@ private fun PariesScreen(
                                 modifier = Modifier.weight(1f)
                             ) { Text("توقف سرویس", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.5.sp) }
                         }
+                    }
+
+                    GlassCard("🧠 شناخت سخت‌افزار، دسترسی کامل و Root (su)") {
+                        val rtt by PariesRuntimeState.estimatedRttMs.collectAsState()
+                        var rootOn by remember { mutableStateOf(vault.rootEnabled) }
+                        var hwSummary by remember { mutableStateOf(DeviceIntelligence.buildCompactSystemCard(ctx, vault, rtt)) }
+                        var rootTestMsg by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF041326)).padding(8.dp)
+                            ) {
+                                Text(hwSummary, color = Color(0xFF93E5FF), fontSize = 10.sp, fontFamily = FontFamily.Monospace, lineHeight = 14.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            GlassChip("🔄 اسکن مجدد", Modifier.weight(1f)) {
+                                hwSummary = DeviceIntelligence.buildCompactSystemCard(ctx, vault, rtt)
+                            }
+                            GlassChip("📁 دسترسی همه فایل‌ها", Modifier.weight(1f), active = DeviceIntelligence.hasAllFilesAccess()) {
+                                try {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                        ctx.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${ctx.packageName}")))
+                                    } else {
+                                        ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")))
+                                    }
+                                } catch (_: Throwable) {
+                                    ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")))
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        SwitchRow("دسترسی اختیاری Root (su — نیازمند Magisk/KernelSU)", rootOn) {
+                            rootOn = it
+                            vault.rootEnabled = it
+                            hwSummary = DeviceIntelligence.buildCompactSystemCard(ctx, vault, rtt)
+                        }
+                        Text(
+                            if (DeviceIntelligence.isSuBinaryPresent()) "باینری su روی این گوشی پیدا شد — با روشن‌کردن سوییچ بالا، Magisk/KernelSU مجوز Root را می‌پرسد."
+                            else "اندروید بدون روت اجازه دسترسی Root به هیچ اپی نمی‌دهد؛ در این گوشی دسترسی کامل رسمی (دوربین، عکس، فایل، Accessibility، Overlay، دید صفحه) فعال می‌شود.",
+                            color = Color(0xFFBBDDF7), fontSize = 10.5.sp, lineHeight = 15.sp
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        GlassChip("🔍 تست Root (su -c id)", Modifier.fillMaxWidth()) {
+                            Thread {
+                                val res = DeviceIntelligence.runRootShell("id", rootOn, 8L)
+                                val ok = res.optBoolean("ok")
+                                val msg = if (ok) "Root فعال ✓: ${res.optString("output").take(80)}" else res.optString("error")
+                                rootTestMsg = ok to msg
+                            }.start()
+                        }
+                        rootTestMsg?.let { (ok, m) -> Spacer(Modifier.height(4.dp)); StatusPill(ok, m) }
                     }
 
                     GlassCard("🩺 گزارش زنده اتصال و عیب‌یابی") {

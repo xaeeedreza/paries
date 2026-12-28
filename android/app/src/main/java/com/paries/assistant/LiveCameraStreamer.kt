@@ -35,6 +35,8 @@ class LiveCameraStreamer(
     private var reader: ImageReader? = null
     @Volatile private var running = false
     @Volatile private var lastSentMs = 0L
+    @Volatile var minFrameIntervalMs: Long = 1100L
+    @Volatile var jpegQuality: Int = 62
     @Volatile var useFront = false
     private var sensorOrientation = 90
 
@@ -67,9 +69,9 @@ class LiveCameraStreamer(
             val img = try { r.acquireLatestImage() } catch (_: Throwable) { null } ?: return@setOnImageAvailableListener
             try {
                 val now = System.currentTimeMillis()
-                if (running && now - lastSentMs >= 950L) {
+                if (running && now - lastSentMs >= minFrameIntervalMs) {
                     lastSentMs = now
-                    val pair = yuvToRotatedJpegAndBitmap(img, sensorOrientation, useFront)
+                    val pair = yuvToRotatedJpegAndBitmap(img, sensorOrientation, useFront, jpegQuality)
                     if (pair != null) onJpegFrame(pair.first, pair.second)
                 }
             } catch (_: Throwable) {
@@ -133,7 +135,7 @@ class LiveCameraStreamer(
         session = null; camera = null; reader = null; thread = null; handler = null
     }
 
-    private fun yuvToRotatedJpegAndBitmap(image: Image, rotationDeg: Int, mirror: Boolean): Pair<ByteArray, Bitmap>? {
+    private fun yuvToRotatedJpegAndBitmap(image: Image, rotationDeg: Int, mirror: Boolean, quality: Int): Pair<ByteArray, Bitmap>? {
         val yBuf = image.planes[0].buffer
         val uBuf = image.planes[1].buffer
         val vBuf = image.planes[2].buffer
@@ -147,7 +149,7 @@ class LiveCameraStreamer(
 
         val yuv = YuvImage(nv21, ImageFormat.NV21, image.width, image.height, null)
         val rawOut = ByteArrayOutputStream()
-        yuv.compressToJpeg(Rect(0, 0, image.width, image.height), 68, rawOut)
+        yuv.compressToJpeg(Rect(0, 0, image.width, image.height), quality.coerceIn(32, 75), rawOut)
         val rawBytes = rawOut.toByteArray()
         val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
 
@@ -163,7 +165,7 @@ class LiveCameraStreamer(
         val finalBmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
         if (finalBmp !== bmp) bmp.recycle()
         val out = ByteArrayOutputStream()
-        finalBmp.compress(Bitmap.CompressFormat.JPEG, 70, out)
+        finalBmp.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(32, 75), out)
         return out.toByteArray() to finalBmp
     }
 }

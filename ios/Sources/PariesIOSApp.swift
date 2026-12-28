@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 import ReplayKit
 import UniformTypeIdentifiers
 
@@ -35,7 +36,15 @@ final class GeminiIOSLiveClient: ObservableObject {
     private var currTurn = ""
     private var hadNewInput = true
     private var suppressAudio = false
+    private var videoInFlight = false
     private var watchdogTask: Task<Void, Never>?
+
+    private func buildHardwareCard() -> String {
+        let cams = AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInWideAngleCamera, .builtInUltraWideCamera, .builtInTelephotoCamera], mediaType: .video, position: .unspecified).devices.map { $0.localizedName }
+        let memGb = Double(ProcessInfo.processInfo.physicalMemory) / (1024 * 1024 * 1024)
+        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        return "[IOS HARDWARE] \(UIDevice.current.model) iOS \(UIDevice.current.systemVersion) | cpus=\(ProcessInfo.processInfo.activeProcessorCount) ram=\(String(format: "%.1f", memGb))GB lowPower=\(lowPower) cameras=[\(cams.joined(separator: ", "))]"
+    }
 
     var micMuted: Bool { get { audio.micMuted } set { audio.micMuted = newValue } }
     var speakerMuted: Bool { get { audio.speakerMuted } set { audio.speakerMuted = newValue; if newValue { audio.flushSpeaker() } } }
@@ -91,7 +100,7 @@ final class GeminiIOSLiveClient: ObservableObject {
                     "responseModalities": ["AUDIO"],
                     "speechConfig": ["voiceConfig": ["prebuiltVoiceConfig": ["voiceName": selectedVoice]]]
                 ],
-                "systemInstruction": ["parts": [["text": "You are Paries (پریس), a fast friendly teenage-boy iOS voice assistant. Mirror Persian/English cleanly and never repeat yourself."]]],
+                "systemInstruction": ["parts": [["text": "You are Paries (پریس), a fast friendly teenage-boy iOS voice assistant. Mirror Persian/English cleanly and never repeat yourself.\n\n\(buildHardwareCard())"]]],
                 "inputAudioTranscription": [:],
                 "outputAudioTranscription": [:],
                 "contextWindowCompression": ["slidingWindow": [:]],
@@ -101,9 +110,9 @@ final class GeminiIOSLiveClient: ObservableObject {
         sendJSON(setup)
         receiveLoop(sock)
         watchdogTask = Task {
-            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            try? await Task.sleep(nanoseconds: 25_000_000_000)
             if !Task.isCancelled && !setupCompleted && !userDisconnected {
-                lastError = "زمان اتصال به پایان رسید (15s) — VPN یا کلید API را بررسی کنید."
+                lastError = "زمان اتصال به پایان رسید (25s) — VPN یا کلید API را بررسی کنید."
                 logDiag("TIMEOUT")
                 connState = "error"; statusLabel = "خطای اتصال (تایم‌اوت)"
                 ws?.cancel(); ws = nil
@@ -162,8 +171,14 @@ final class GeminiIOSLiveClient: ObservableObject {
     }
 
     private func sendImage(_ data: Data) {
-        guard setupCompleted else { return }
-        sendJSON(["realtimeInput": ["video": ["data": data.base64EncodedString(), "mimeType": "image/jpeg"]]])
+        guard setupCompleted, !videoInFlight else { return }
+        videoInFlight = true
+        let obj: [String: Any] = ["realtimeInput": ["video": ["data": data.base64EncodedString(), "mimeType": "image/jpeg"]]]
+        guard let payload = try? JSONSerialization.data(withJSONObject: obj),
+              let str = String(data: payload, encoding: .utf8) else { videoInFlight = false; return }
+        ws?.send(.string(str)) { [weak self] _ in
+            Task { @MainActor in self?.videoInFlight = false }
+        }
     }
 
     private func sendJSON(_ obj: [String: Any]) {

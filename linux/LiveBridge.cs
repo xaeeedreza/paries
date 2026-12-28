@@ -201,6 +201,10 @@ public sealed class LinuxAiBridge
                             ["responseModalities"] = new JsonArray("AUDIO"),
                             ["speechConfig"] = new JsonObject { ["voiceConfig"] = new JsonObject { ["prebuiltVoiceConfig"] = new JsonObject { ["voiceName"] = "Puck" } } }
                         },
+                        ["systemInstruction"] = new JsonObject
+                        {
+                            ["parts"] = new JsonArray(new JsonObject { ["text"] = "You are Paries (پریس), a fast friendly Linux assistant.\n\n" + LinuxAutomation.BuildHardwareProfile() })
+                        },
                         ["inputAudioTranscription"] = new JsonObject(),
                         ["outputAudioTranscription"] = new JsonObject()
                     }

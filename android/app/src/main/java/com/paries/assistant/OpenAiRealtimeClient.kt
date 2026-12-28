@@ -1,5 +1,6 @@
 package com.paries.assistant
 
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
@@ -24,6 +25,7 @@ import java.util.concurrent.TimeUnit
  * Resamples 16kHz mic input -> 24kHz PCM16 expected by OpenAI Realtime.
  */
 class OpenAiRealtimeClient(
+    private val context: Context,
     private val vault: VaultStore,
     private val audio: AudioEngine,
     private val idempotency: IdempotencyGuard,
@@ -34,10 +36,10 @@ class OpenAiRealtimeClient(
 ) {
     private val client = OkHttpClient.Builder()
         .protocols(listOf(Protocol.HTTP_1_1))
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(18, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
+        .pingInterval(25, TimeUnit.SECONDS)
         .build()
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -84,15 +86,16 @@ class OpenAiRealtimeClient(
             reqBuilder.addHeader("Authorization", "Bearer $key")
         }
 
-        mainHandler.postDelayed(watchdog, 15_000L)
+        mainHandler.postDelayed(watchdog, 25_000L)
         val sock = client.newWebSocket(reqBuilder.build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 PariesRuntimeState.pushDiag("OAI-RT open HTTP ${response.code}, sending session.update")
+                val hwCard = try { DeviceIntelligence.buildCompactSystemCard(context, vault, 0L) } catch (_: Throwable) { "" }
                 val upd = JSONObject()
                     .put("type", "session.update")
                     .put("session", JSONObject()
                         .put("type", "realtime")
-                        .put("instructions", "You are Paries (پریس), a fast friendly teenage-boy Android voice assistant. Mirror Persian/English cleanly and never repeat yourself.")
+                        .put("instructions", "You are Paries (پریس), a fast friendly teenage-boy Android voice assistant. Mirror Persian/English cleanly and never repeat yourself.\n\n$hwCard")
                         .put("output_modalities", JSONArray().put("audio"))
                         .put("audio", JSONObject()
                             .put("input", JSONObject().put("format", JSONObject().put("type", "audio/pcm").put("rate", 24000)))
@@ -151,6 +154,7 @@ class OpenAiRealtimeClient(
     fun sendAudioPcm16k(pcm16k: ByteArray) {
         if (!ready) return
         val sock = ws ?: return
+        if (sock.queueSize() > 256_000L) return
         val pcm24k = upsample16to24(pcm16k)
         val b64 = Base64.encodeToString(pcm24k, Base64.NO_WRAP)
         sock.send("""{"type":"input_audio_buffer.append","audio":"$b64"}""")

@@ -64,6 +64,20 @@ public static class LinuxAutomation
         return new LinuxEnvInfo(st, de, string.Join(", ", tools));
     }
 
+    public static string BuildHardwareProfile()
+    {
+        var env = DetectEnvironment();
+        var cams = Directory.Exists("/dev")
+            ? Directory.GetFiles("/dev", "video*").Select(Path.GetFileName).ToArray()
+            : Array.Empty<string>();
+        var mem = File.Exists("/proc/meminfo")
+            ? File.ReadLines("/proc/meminfo").FirstOrDefault(l => l.StartsWith("MemAvailable:"))?.Trim() ?? ""
+            : "";
+        var uid = Run("id", new[] { "-u" }, 2);
+        bool isRoot = uid.Ok && uid.Stdout.Trim() == "0";
+        return $"[LINUX HARDWARE] session={env.SessionType} desktop={env.Desktop} cpus={Environment.ProcessorCount} {mem} cameras=[{string.Join(",", cams)}] isRoot={isRoot} tools=[{env.AvailableTools}]";
+    }
+
     public static (bool Ok, int Code, string Stdout, string Stderr) Run(string file, IEnumerable<string> args, int timeoutSec = 15)
     {
         try

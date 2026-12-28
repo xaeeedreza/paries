@@ -1,5 +1,6 @@
 package com.paries.assistant
 
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
@@ -17,6 +18,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 
 class GeminiLiveClient(
+    private val context: Context,
     private val vault: VaultStore,
     private val audio: AudioEngine,
     private val idempotency: IdempotencyGuard,
@@ -25,15 +27,30 @@ class GeminiLiveClient(
     private val onToolExecute: (String, JSONObject) -> JSONObject,
     private val onFatalFailover: (String) -> Unit = {}
 ) {
-    // Force HTTP/1.1 + tight timeouts to eliminate ALPN/HTTP2 WebSocket hangs on mobile VPNs (v2ray/Xray/TUN).
+    // Force HTTP/1.1 + high-ping resilient timeouts for mobile VPNs & laggy cellular links.
     private val client = OkHttpClient.Builder()
         .protocols(listOf(Protocol.HTTP_1_1))
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(18, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
+        .pingInterval(25, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
+
+    @Volatile var estimatedRttMs: Long = 0L
+        private set
+
+    fun recommendedFrameIntervalMs(): Long = when {
+        estimatedRttMs > 450L || (ws?.queueSize() ?: 0L) > 48_000L -> 3800L
+        estimatedRttMs > 200L -> 2400L
+        else -> 1300L
+    }
+
+    fun recommendedJpegQuality(): Int = when {
+        estimatedRttMs > 450L || (ws?.queueSize() ?: 0L) > 48_000L -> 36
+        estimatedRttMs > 200L -> 48
+        else -> 62
+    }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pendingTexts = ConcurrentLinkedQueue<String>()
@@ -51,7 +68,7 @@ class GeminiLiveClient(
 
     private val watchdogRunnable = Runnable {
         if (!setupCompleted && ws != null && !userDisconnected) {
-            val err = "زمان اتصال به پایان رسید (15s) — VPN یا دسترسی به Google API را بررسی کنید."
+            val err = "زمان اتصال به پایان رسید (25s) — VPN یا دسترسی به Google API را بررسی کنید."
             PariesRuntimeState.pushDiag("TIMEOUT: $err")
             PariesRuntimeState.lastError.value = err
             userDisconnected = true
@@ -156,7 +173,7 @@ class GeminiLiveClient(
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$encKey"
         }
         val req = Request.Builder().url(url).build()
-        mainHandler.postDelayed(watchdogRunnable, 15000L)
+        mainHandler.postDelayed(watchdogRunnable, 25000L)
 
         val sock = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -259,6 +276,8 @@ class GeminiLiveClient(
     fun sendAudioPcm16k(pcm: ByteArray) {
         if (!setupCompleted) return
         val sock = ws ?: return
+        // High-ping voice guard: prevent unbounded queue snowball (>256KB)
+        if (sock.queueSize() > 256_000L) return
         val b64 = Base64.encodeToString(pcm, Base64.NO_WRAP)
         sock.send("""{"realtimeInput":{"audio":{"data":"$b64","mimeType":"audio/pcm;rate=16000"}}}""")
     }
@@ -266,6 +285,11 @@ class GeminiLiveClient(
     fun sendImageJpeg(jpeg: ByteArray) {
         if (!setupCompleted) return
         val sock = ws ?: return
+        // Voice-First Priority Lane: drop stale video/screen frames if WS queue > 96KB!
+        if (sock.queueSize() > 96_000L) {
+            PariesRuntimeState.pushDiag("BACKPRESSURE: dropped frame (${jpeg.size}B, q=${sock.queueSize()})")
+            return
+        }
         val b64 = Base64.encodeToString(jpeg, Base64.NO_WRAP)
         sock.send("""{"realtimeInput":{"video":{"data":"$b64","mimeType":"image/jpeg"}}}""")
     }
@@ -301,7 +325,10 @@ class GeminiLiveClient(
             reconnectAttempts = 0
             PariesRuntimeState.lastError.value = ""
             val ms = System.currentTimeMillis() - connectStartMs
-            PariesRuntimeState.pushDiag("setupComplete OK in ${ms}ms")
+            estimatedRttMs = (ms / 2L).coerceAtLeast(1L)
+            audio.highPingJitterMode = estimatedRttMs >= 220L
+            PariesRuntimeState.estimatedRttMs.value = estimatedRttMs
+            PariesRuntimeState.pushDiag("setupComplete OK in ${ms}ms (rtt~${estimatedRttMs}ms, tier=${DeviceIntelligence.pingTier(estimatedRttMs)}, jitter=${audio.highPingJitterMode})")
             try {
                 audio.start()
             } catch (t: Throwable) {
@@ -404,11 +431,13 @@ class GeminiLiveClient(
     }
 
     private fun buildSetupJson(isReconnect: Boolean): JSONObject {
-        val sys = if (vault.explainMode) {
+        val hwCard = try { DeviceIntelligence.buildCompactSystemCard(context, vault, estimatedRttMs) } catch (_: Throwable) { "" }
+        val sysBase = if (vault.explainMode) {
             "You are Paries (پریس), a fast, friendly teenage-boy Android voice assistant. Mirror Persian/English. Execute tools completely before answering briefly ONCE. Never repeat yourself."
         } else {
             "You are Paries (پریس), an ACTION-ONLY Android voice assistant. Execute tools silently without narration."
         }
+        val sys = "$sysBase\n\n$hwCard"
         val gen = JSONObject()
             .put("responseModalities", JSONArray().put("AUDIO"))
             .put(
@@ -462,5 +491,10 @@ class GeminiLiveClient(
             .put(fn("ask_chatgpt", "Ask OpenAI ChatGPT (if user saved an OpenAI API key) for coding, writing, or second opinions.", JSONObject().put("prompt", s()), "prompt"))
             .put(fn("create_file", "Save generated code/text/HTML/Python/JSON file into Documents/Paries.", JSONObject().put("filename", s()).put("content", s()), "filename", "content"))
             .put(fn("change_voice", "Change Paries speaking voice (Puck/Fenrir/Achird/Sadachbia/fa-ir-csagent-1/Charon).", JSONObject().put("voice", s()), "voice"))
+            .put(fn("get_device_capabilities", "Return live hardware probe JSON: cameras, lenses, audio devices, RAM, disk, battery, network/ping tier, permissions, and root (su) status.", JSONObject()))
+            .put(fn("list_recent_photos", "List recent photos from Android MediaStore gallery.", JSONObject().put("limit", n())))
+            .put(fn("list_storage_files", "List files/folders inside Android storage subdir (e.g. Download, DCIM, Documents).", JSONObject().put("subdir", s())))
+            .put(fn("open_camera_app", "Launch the system Camera app or pass switch='front'|'back' to flip live camera.", JSONObject().put("switch", s())))
+            .put(fn("run_root_shell", "Run an optional superuser (su) shell command ONLY when user enabled Root in Settings on a Magisk/KernelSU rooted phone.", JSONObject().put("command", s()), "command"))
     }
 }

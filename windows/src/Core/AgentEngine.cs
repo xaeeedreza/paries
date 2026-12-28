@@ -125,7 +125,8 @@ public sealed class AgentEngine : IAsyncDisposable
               "Produce ZERO spoken words for normal successful actions unless asked or reporting a real error. NEVER repeat yourself!";
 
         return basePrompt +
-            "\n\nCore Autonomous Robot Architecture (47 tools — execute end-to-end until DONE unless interrupted):\n" +
+            "\n\n" + SystemProfile.BuildCompactSummary(_live?.ConnectLatency.TotalMilliseconds ?? 0) +
+            "\n\nCore Autonomous Robot Architecture (48 tools — execute end-to-end until DONE unless interrupted):\n" +
             "- COMPLETION RULE: NEVER stop after 2 clicks or 1 snippet! Verify each step's result (screen_changed, stdout, exit_code, or inspect_screen) and finish the entire task cleanly.\n" +
             "- HOLD-TO-RECORD & LONG-PRESS RULE (CRITICAL): For Telegram/WhatsApp voice messages, push-to-talk, or long-press menus, NEVER use `locate_and_click` (single click) and NEVER hallucinate that you held a button! ALWAYS use `locate_and_hold` (or `mouse_hold`) with `duration_ms` (e.g. `3000..15000`; set `drag_offset_y=-90` in Telegram to slide up and lock hands-free recording!) or `key_hold`. Honestly note that the mic button records the user's real microphone audio while held.\n" +
             "- WINDOW & UIA PRECISION RULE: ALWAYS call `focus_window` or `open_app` BEFORE clicking inside an app window. For standard desktop apps (Telegram, Chrome, Explorer, VS Code, Settings), call `uia_inspect` / `uia_click` FIRST (exact controls in <50ms, zero vision cost!) before falling back to Vision `locate_and_click`.\n" +
@@ -533,9 +534,14 @@ public sealed class AgentEngine : IAsyncDisposable
                     var sig = Desktop.CaptureGraySignature();
                     double diff = Desktop.DiffPercent(_lastFrameSig, sig);
                     double sinceSec = (DateTime.UtcNow - _lastFrameSentUtc).TotalSeconds;
-                    if (_lastFrameSig == null || diff >= 3.0 || sinceSec >= 12.0)
+                    double connMs = _live.ConnectLatency.TotalMilliseconds;
+                    bool highPing = connMs > 1200;
+                    int jpegW = highPing ? 720 : 960;
+                    int jpegQ = highPing ? 38 : 52;
+                    double minDiff = highPing ? 6.0 : 3.0;
+                    if (_lastFrameSig == null || diff >= minDiff || sinceSec >= (highPing ? 18.0 : 12.0))
                     {
-                        var shot = Desktop.CaptureJpeg(960, 52);
+                        var shot = Desktop.CaptureJpeg(jpegW, jpegQ);
                         _lastFrameSig = sig;
                         _lastFrameSentUtc = DateTime.UtcNow;
                         ScreenPreview?.Invoke(shot.Jpeg);
@@ -544,7 +550,9 @@ public sealed class AgentEngine : IAsyncDisposable
                 }
             }
             catch { }
-            int delay = (int)(1000.0 / Math.Clamp(Settings.ScreenFps, 0.25, 1.5));
+            double baseDelay = 1000.0 / Math.Clamp(Settings.ScreenFps, 0.25, 1.5);
+            if (_live != null && _live.ConnectLatency.TotalMilliseconds > 1200) baseDelay = Math.Max(baseDelay, 3200.0);
+            int delay = (int)baseDelay;
             try { await Task.Delay(delay, ct).ConfigureAwait(false); } catch { break; }
         }
     }
@@ -1002,6 +1010,8 @@ public sealed class AgentEngine : IAsyncDisposable
                 var aw = Desktop.ActiveWindow();
                 return new JsonObject { ["ok"] = sr.Ok, ["telemetry"] = sr.Stdout.Trim(), ["active_window"] = aw != null ? $"{aw.Process}: {aw.Title}" : "", ["blender_running"] = Desktop.RunningCount("blender") };
             }
+            case "probe_system_hardware":
+                return SystemProfile.BuildJson(_live?.ConnectLatency.TotalMilliseconds ?? 0);
             case "blender_scene_info":
             {
                 string op = Str(args, "op", "list_objects_detail");
@@ -1145,6 +1155,7 @@ public sealed class AgentEngine : IAsyncDisposable
             Fn("save_screenshot", "Save a full-resolution screenshot to Videos/Paries.", new()),
             Fn("clipboard_history", "Return recent clipboard text history (up to 20 items).", new()),
             Fn("system_telemetry", "Return live CPU %, RAM, Disk C: free space, battery/AC, and active window.", new()),
+            Fn("probe_system_hardware", "Return deterministic Windows hardware profile: CPU, cores, Admin elevation, VPN/network, ping tier, disk C: free, and active key apps.", new()),
             Fn("blender_scene_info", "Live Blender v2 bridge query: list_objects_detail | undo | redo | screenshot_viewport | ping.", new() { ["op"] = S("list_objects_detail|undo|redo|screenshot_viewport|ping") }),
             Fn("open_url", "Open HTTP(S) URL in default browser.", new() { ["url"] = S() }, "url"),
             Fn("list_windows", "List visible windows.", new()),

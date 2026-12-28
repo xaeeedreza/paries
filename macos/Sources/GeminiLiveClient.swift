@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 
 @MainActor
 final class GeminiMacLiveClient: ObservableObject {
@@ -31,7 +32,17 @@ final class GeminiMacLiveClient: ObservableObject {
     private var currTurn = ""
     private var hadNewInput = true
     private var suppressAudio = false
+    private var videoInFlight = false
     private var watchdogTask: Task<Void, Never>?
+
+    private func buildHardwareCard() -> String {
+        var types: [AVCaptureDevice.DeviceType] = [.builtInWideAngleCamera]
+        if #available(macOS 14.0, *) { types.append(.external) }
+        else { types.append(.externalUnknown) }
+        let cams = AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: .unspecified).devices.map { $0.localizedName }
+        let memGb = Double(ProcessInfo.processInfo.physicalMemory) / (1024 * 1024 * 1024)
+        return "[MACOS HARDWARE] \(ProcessInfo.processInfo.operatingSystemVersionString) | cpus=\(ProcessInfo.processInfo.activeProcessorCount) ram=\(String(format: "%.1f", memGb))GB cameras=[\(cams.joined(separator: ", "))]"
+    }
 
     var micMuted: Bool { get { audio.micMuted } set { audio.micMuted = newValue } }
     var speakerMuted: Bool { get { audio.speakerMuted } set { audio.speakerMuted = newValue; if newValue { audio.flushSpeaker() } } }
@@ -83,9 +94,9 @@ final class GeminiMacLiveClient: ObservableObject {
         receiveLoop(sock)
 
         watchdogTask = Task {
-            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            try? await Task.sleep(nanoseconds: 25_000_000_000)
             if !Task.isCancelled && !setupCompleted && !userDisconnected {
-                lastError = "زمان اتصال به پایان رسید (15s) — VPN یا کلید API را بررسی کنید."
+                lastError = "زمان اتصال به پایان رسید (25s) — VPN یا کلید API را بررسی کنید."
                 logDiag("TIMEOUT: \(lastError)")
                 connState = "error"; statusLabel = "خطای اتصال (تایم‌اوت)"
                 ws?.cancel(); ws = nil
@@ -142,8 +153,15 @@ final class GeminiMacLiveClient: ObservableObject {
     }
 
     func sendImage(_ data: Data) {
-        guard setupCompleted else { return }
-        sendJSON(["realtimeInput": ["video": ["data": data.base64EncodedString(), "mimeType": "image/jpeg"]]])
+        // Voice-First backpressure: skip stale camera frame if previous WS frame is still in flight.
+        guard setupCompleted, !videoInFlight else { return }
+        videoInFlight = true
+        let obj: [String: Any] = ["realtimeInput": ["video": ["data": data.base64EncodedString(), "mimeType": "image/jpeg"]]]
+        guard let payload = try? JSONSerialization.data(withJSONObject: obj),
+              let str = String(data: payload, encoding: .utf8) else { videoInFlight = false; return }
+        ws?.send(.string(str)) { [weak self] _ in
+            Task { @MainActor in self?.videoInFlight = false }
+        }
     }
 
     private func sendJSON(_ obj: [String: Any]) {
@@ -284,7 +302,7 @@ final class GeminiMacLiveClient: ObservableObject {
     }
 
     private func buildSetup(isReconnect: Bool) -> [String: Any] {
-        let sys = "You are Paries (پریس), a fast friendly teenage-boy macOS voice assistant. Mirror Persian/English. Execute tools silently/completely; use mouse_hold for voice notes/long-press; confirm briefly once; never repeat yourself."
+        let sys = "You are Paries (پریس), a fast friendly teenage-boy macOS voice assistant. Mirror Persian/English. Execute tools silently/completely; use mouse_hold for voice notes/long-press; confirm briefly once; never repeat yourself.\n\n\(buildHardwareCard())"
         let tools: [[String: Any]] = [
             ["name": "open_app", "description": "Focus or launch a macOS app (no duplicates).", "behavior": "NON_BLOCKING", "parameters": ["type": "OBJECT", "properties": ["target": ["type": "STRING"]], "required": ["target"]]],
             ["name": "mouse_hold", "description": "Press and HOLD left mouse button at normalized (0..1000) coords for duration_ms.", "behavior": "NON_BLOCKING", "parameters": ["type": "OBJECT", "properties": ["x": ["type": "NUMBER"], "y": ["type": "NUMBER"], "duration_ms": ["type": "NUMBER"]], "required": ["x", "y", "duration_ms"]]],

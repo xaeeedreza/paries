@@ -71,6 +71,7 @@ object PariesRuntimeState {
     val voice = MutableStateFlow("Puck")
     val transcript = MutableStateFlow<List<Pair<String, String>>>(emptyList())
     val lastGeneratedImage = MutableStateFlow<Bitmap?>(null)
+    val estimatedRttMs = MutableStateFlow(0L)
     val diagLog = MutableStateFlow<List<String>>(emptyList())
 
     fun pushTranscript(role: String, text: String) {
@@ -162,11 +163,13 @@ class FloatingOverlayService : Service() {
 
     private val screenStreamRunnable = object : Runnable {
         override fun run() {
+            val interval = live.recommendedFrameIntervalMs()
+            val quality = live.recommendedJpegQuality()
             if (projection != null && screenVirtualDisplay != null && !PariesRuntimeState.recording.value) {
-                grabLatestScreenFrame()?.let { (jpg, bmp) ->
+                grabLatestScreenFrame(quality)?.let { (jpg, bmp) ->
                     lastScreenJpeg = jpg
                     val now = System.currentTimeMillis()
-                    if (screenVisionEnabled && live.isConnected && !PariesRuntimeState.cameraActive.value && now - lastScreenSendMs >= 1300L) {
+                    if (screenVisionEnabled && live.isConnected && !PariesRuntimeState.cameraActive.value && now - lastScreenSendMs >= interval) {
                         lastScreenSendMs = now
                         try { live.sendImageJpeg(jpg) } catch (_: Throwable) {}
                     }
@@ -175,7 +178,7 @@ class FloatingOverlayService : Service() {
                     }
                 }
             }
-            if (projection != null) mainHandler.postDelayed(this, 1400L)
+            if (projection != null) mainHandler.postDelayed(this, interval.coerceAtLeast(1200L))
         }
     }
 
@@ -223,6 +226,7 @@ class FloatingOverlayService : Service() {
         }
 
         live = GeminiLiveClient(
+            context = this,
             vault = vault,
             audio = audio,
             idempotency = idempotency,
@@ -246,6 +250,7 @@ class FloatingOverlayService : Service() {
         )
 
         openAiLive = OpenAiRealtimeClient(
+            context = this,
             vault = vault,
             audio = audio,
             idempotency = idempotency,
@@ -272,6 +277,8 @@ class FloatingOverlayService : Service() {
         cameraStreamer = LiveCameraStreamer(
             context = this,
             onJpegFrame = { jpg, bmp ->
+                cameraStreamer.minFrameIntervalMs = live.recommendedFrameIntervalMs()
+                cameraStreamer.jpegQuality = live.recommendedJpegQuality()
                 live.sendImageJpeg(jpg)
                 mainHandler.post {
                     PariesRuntimeState.cameraPreview.value = bmp
@@ -492,7 +499,7 @@ class FloatingOverlayService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.paries_avatar)
-            .setContentTitle("Paries · پریس v4.3.1")
+            .setContentTitle("Paries · پریس v4.4.0")
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(openIntent)
@@ -893,7 +900,7 @@ class FloatingOverlayService : Service() {
         screenImageReader = null
     }
 
-    private fun grabLatestScreenFrame(): Pair<ByteArray, Bitmap>? {
+    private fun grabLatestScreenFrame(quality: Int = 62): Pair<ByteArray, Bitmap>? {
         val ir = screenImageReader ?: return null
         return try {
             val img = ir.acquireLatestImage() ?: return null
@@ -909,7 +916,7 @@ class FloatingOverlayService : Service() {
                 val cropped = Bitmap.createBitmap(padded, 0, 0, w, h)
                 if (padded !== cropped) padded.recycle()
                 val baos = ByteArrayOutputStream()
-                cropped.compress(Bitmap.CompressFormat.JPEG, 62, baos)
+                cropped.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(32, 75), baos)
                 baos.toByteArray() to cropped
             } finally {
                 img.close()
@@ -1072,6 +1079,29 @@ class FloatingOverlayService : Service() {
                 PariesRuntimeState.voice.value = v
                 mainHandler.post { if (live.isConnected) live.reconnectNow() }
                 JSONObject().put("ok", true).put("voice", v)
+            }
+            "get_device_capabilities" -> {
+                DeviceIntelligence.buildCapabilitiesJson(this, vault, live.estimatedRttMs)
+            }
+            "list_recent_photos" -> {
+                DeviceIntelligence.listRecentPhotos(this, args.optInt("limit", 12))
+            }
+            "list_storage_files" -> {
+                DeviceIntelligence.listStorageFiles(args.optString("subdir", "Download"))
+            }
+            "open_camera_app" -> {
+                val sw = args.optString("switch", "")
+                if (sw == "front" || sw == "back") {
+                    val front = (sw == "front")
+                    PariesRuntimeState.cameraFront.value = front
+                    mainHandler.post { cameraStreamer.start(front); PariesRuntimeState.cameraActive.value = true }
+                    JSONObject().put("ok", true).put("mode", sw)
+                } else {
+                    JSONObject().put("ok", DeviceIntelligence.openSystemCamera(this))
+                }
+            }
+            "run_root_shell" -> {
+                DeviceIntelligence.runRootShell(args.optString("command", "id"), vault.rootEnabled)
             }
             else -> JSONObject().put("ok", false).put("error", "Unknown tool: $name")
         }
