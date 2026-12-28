@@ -1,0 +1,16 @@
+bin/
+obj/
+build/
+.gradle/
+*.user
+*.suo
+*.log
+*.dpapi
+native_settings.json
+native_state.json
+__pycache__/
+*.pyc
+.DS_Store
+DerivedData/
+*.xcodeproj/
+*.xcarchive/

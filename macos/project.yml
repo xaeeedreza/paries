@@ -1,0 +1,32 @@
+name: PariesMac
+options:
+  bundleIdPrefix: com.paries
+  deploymentTarget:
+    macOS: "14.0"
+targets:
+  PariesMac:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources
+      - path: Resources
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_NAME: Paries
+        PRODUCT_BUNDLE_IDENTIFIER: com.paries.macos
+        SWIFT_VERSION: "5.9"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        MARKETING_VERSION: "4.0.0"
+        CURRENT_PROJECT_VERSION: "400"
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Paries
+        CFBundleShortVersionString: "4.0.0"
+        CFBundleVersion: "400"
+        NSMicrophoneUsageDescription: Paries needs microphone access for real-time voice conversation.
+        NSScreenCaptureUsageDescription: Paries needs screen recording access to see your screen and record videos when asked.
+        NSAppleEventsUsageDescription: Paries uses AppleScript to control apps like Safari, Finder, and Music cleanly.
+        LSMinimumSystemVersion: "14.0"

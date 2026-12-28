@@ -1,0 +1,63 @@
+{
+  "protocolVersion": "4.0.0",
+  "appName": "Paries",
+  "displayName": "Paries · پریس",
+  "endpoints": {
+    "liveWebSocket": "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
+    "generateContentBase": "https://generativelanguage.googleapis.com/v1beta/models",
+    "blenderLiveBridge": "127.0.0.1:9879"
+  },
+  "models": {
+    "liveVoice": "gemini-4-live",
+    "liveTranscribe": "gemini-transcribe-live-1",
+    "visionPrimary": "gemini-3.5-flash-lite",
+    "visionFallbacks": [
+      "gemini-4-hydrogen",
+      "gemini-3.6-flash",
+      "gemini-3.8-flash"
+    ]
+  },
+  "resilience": {
+    "proactiveGoAwayRotateSeconds": 10,
+    "clearResumptionHandleErrors": [
+      "session not found or expired",
+      "Requested entity was not found",
+      "PolicyViolation"
+    ],
+    "visionTimeoutMs": 6500,
+    "visionModelCooldownSeconds": 60,
+    "echoGuardTailMs": 420,
+    "duplicateTurnTokenOverlap": 0.72,
+    "screenDiffSendThresholdPct": 3.0,
+    "screenIdleHeartbeatSeconds": 12
+  },
+  "voices": [
+    { "id": "Puck", "label": "پسر پرانرژی", "gender": "male", "default": true },
+    { "id": "Fenrir", "label": "پسر پرشور", "gender": "male" },
+    { "id": "Achird", "label": "پسر صمیمی", "gender": "male" },
+    { "id": "Sadachbia", "label": "پسر سرزنده", "gender": "male" },
+    { "id": "fa-ir-csagent-1", "label": "مرد فارسی (اصفهان)", "gender": "male" },
+    { "id": "Charon", "label": "مرد آرام", "gender": "male" }
+  ],
+  "themes": [
+    { "id": "harmony", "name": "Paries Harmony (آبی هواوی)", "bg": "#073168", "surface": "#480A4485", "elev": "#BD0C57A3", "accent": "#00E5FF", "accent2": "#22E58B" },
+    { "id": "obsidian", "name": "Obsidian Spatial", "bg": "#070C16", "surface": "#CC0E1626", "elev": "#EB152238", "accent": "#22D3EE", "accent2": "#34D399" },
+    { "id": "aurora", "name": "Material Aurora", "bg": "#0F223A", "surface": "#C8162C47", "elev": "#EA1E395A", "accent": "#38BDF8", "accent2": "#2DD4BF" },
+    { "id": "nothing", "name": "Nothing Mono", "bg": "#09090B", "surface": "#E6141418", "elev": "#F51E1E24", "accent": "#EF4444", "accent2": "#FAFAFA" },
+    { "id": "solar", "name": "Solar Studio", "bg": "#16110D", "surface": "#D41F1914", "elev": "#EC2B221A", "accent": "#F59E0B", "accent2": "#34D399" }
+  ],
+  "floatingOrbActions": [
+    "toggle_call",
+    "toggle_mic",
+    "toggle_speaker",
+    "cycle_voice",
+    "screen_record",
+    "pip_preview",
+    "screenshot_ask",
+    "toggle_explain",
+    "toggle_instant",
+    "toggle_keep_alive",
+    "emergency_stop",
+    "open_main"
+  ]
+}

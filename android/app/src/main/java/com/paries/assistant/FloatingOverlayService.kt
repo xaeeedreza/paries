@@ -1,0 +1,649 @@
+package com.paries.assistant
+
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.MediaRecorder
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.provider.MediaStore
+import android.provider.Settings
+import android.util.DisplayMetrics
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.GridLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+
+object PariesRuntimeState {
+    val statusMode = MutableStateFlow("idle")
+    val statusLabel = MutableStateFlow("آماده اتصال")
+    val connected = MutableStateFlow(false)
+    val recording = MutableStateFlow(false)
+    val pipVisible = MutableStateFlow(false)
+    val serviceRunning = MutableStateFlow(false)
+    val voice = MutableStateFlow("Puck")
+    val transcript = MutableStateFlow<List<Pair<String, String>>>(emptyList())
+
+    fun pushTranscript(role: String, text: String) {
+        val cur = transcript.value.toMutableList()
+        if (cur.isNotEmpty() && cur.last().first == role && role != "sys") {
+            cur[cur.lastIndex] = role to (cur.last().second + text)
+        } else {
+            cur.add(role to text)
+        }
+        transcript.value = cur.takeLast(80)
+    }
+}
+
+class FloatingOverlayService : Service() {
+
+    companion object {
+        const val CHANNEL_ID = "paries_overlay_channel"
+        const val NOTIF_ID = 4001
+
+        const val ACTION_START = "com.paries.assistant.ACTION_START"
+        const val ACTION_STOP = "com.paries.assistant.ACTION_STOP"
+        const val ACTION_TOGGLE_CALL = "com.paries.assistant.ACTION_TOGGLE_CALL"
+        const val ACTION_SEND_TEXT = "com.paries.assistant.ACTION_SEND_TEXT"
+        const val ACTION_SET_PROJECTION = "com.paries.assistant.ACTION_SET_PROJECTION"
+        const val ACTION_REFRESH_UI = "com.paries.assistant.ACTION_REFRESH_UI"
+
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_DATA = "data_intent"
+        const val EXTRA_TEXT = "text"
+
+        fun start(ctx: Context) {
+            val i = Intent(ctx, FloatingOverlayService::class.java).setAction(ACTION_START)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i)
+            else ctx.startService(i)
+        }
+
+        fun stop(ctx: Context) {
+            ctx.startService(Intent(ctx, FloatingOverlayService::class.java).setAction(ACTION_STOP))
+        }
+    }
+
+    private lateinit var wm: WindowManager
+    private lateinit var vault: VaultStore
+    private lateinit var audio: AudioEngine
+    private lateinit var live: GeminiLiveClient
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var orbRoot: View? = null
+    private var orbParams: WindowManager.LayoutParams? = null
+    private var panelView: LinearLayout? = null
+    private var statusText: TextView? = null
+    private var recTimerText: TextView? = null
+    private var pipContainer: LinearLayout? = null
+    private var pipImage: ImageView? = null
+    private var expanded = false
+
+    // Screen capture / MP4 recorder
+    private var projection: MediaProjection? = null
+    private var mediaRecorder: MediaRecorder? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
+    private var recStartMs = 0L
+    private var recOutputUri: Uri? = null
+    private var lastFrameJpeg: ByteArray? = null
+
+    private val tickRunnable = object : Runnable {
+        override fun run() {
+            if (PariesRuntimeState.recording.value) {
+                val sec = ((System.currentTimeMillis() - recStartMs) / 1000L).coerceAtLeast(0)
+                recTimerText?.text = String.format(Locale.US, "● %02d:%02d", sec / 60, sec % 60)
+            } else {
+                recTimerText?.text = ""
+            }
+            mainHandler.postDelayed(this, 800)
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        vault = VaultStore(this)
+        PariesRuntimeState.voice.value = vault.voice
+        PariesRuntimeState.serviceRunning.value = true
+
+        audio = AudioEngine(
+            onMicChunk = { pcm -> live.sendAudioPcm16k(pcm) },
+            onLevel = { /* pulse hook */ }
+        )
+        audio.speakerMuted = vault.speakerMuted
+
+        live = GeminiLiveClient(
+            vault = vault,
+            audio = audio,
+            onStatus = { mode, label ->
+                mainHandler.post {
+                    PariesRuntimeState.statusMode.value = mode
+                    PariesRuntimeState.statusLabel.value = label
+                    PariesRuntimeState.connected.value = mode == "connected" || mode == "acting"
+                    statusText?.text = label
+                    updateNotification(label)
+                }
+            },
+            onTranscript = { role, text ->
+                mainHandler.post { PariesRuntimeState.pushTranscript(role, text) }
+            },
+            onToolExecute = { name, args -> executeAndroidTool(name, args) }
+        )
+
+        createNotificationChannel()
+        startForegroundCompat("آماده خارج از برنامه")
+        if (Settings.canDrawOverlays(this) && vault.floatingOrbEnabled) showFloatingOrb()
+        mainHandler.post(tickRunnable)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                shutdownAll()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_TOGGLE_CALL -> {
+                if (live.isConnected) live.disconnect() else live.connect()
+            }
+            ACTION_SEND_TEXT -> {
+                val txt = intent.getStringExtra(EXTRA_TEXT) ?: ""
+                if (txt.isNotBlank()) {
+                    if (!live.isConnected) live.connect()
+                    live.sendText(txt)
+                }
+            }
+            ACTION_SET_PROJECTION -> {
+                val code = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+                @Suppress("DEPRECATION")
+                val data = intent.getParcelableExtra<Intent>(EXTRA_DATA)
+                if (code == Activity.RESULT_OK && data != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        startForeground(
+                            NOTIF_ID,
+                            buildNotification(PariesRuntimeState.statusLabel.value),
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                        )
+                    }
+                    val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                    projection?.stop()
+                    projection = mpm.getMediaProjection(code, data)
+                    Toast.makeText(this, "دسترسی تصویربرداری/فیلمبرداری پریس فعال شد", Toast.LENGTH_SHORT).show()
+                }
+            }
+            ACTION_REFRESH_UI -> {
+                orbRoot?.alpha = vault.orbOpacity
+                if (vault.floatingOrbEnabled && Settings.canDrawOverlays(this) && orbRoot == null) {
+                    showFloatingOrb()
+                } else if (!vault.floatingOrbEnabled && orbRoot != null) {
+                    removeFloatingOrb()
+                }
+            }
+            else -> {
+                if (vault.floatingOrbEnabled && Settings.canDrawOverlays(this) && orbRoot == null) {
+                    showFloatingOrb()
+                }
+            }
+        }
+        return if (vault.keepAliveBackground) START_STICKY else START_NOT_STICKY
+    }
+
+    private fun startForegroundCompat(text: String) {
+        val n = buildNotification(text)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        } else {
+            startForeground(NOTIF_ID, n)
+        }
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java)
+            val ch = NotificationChannel(CHANNEL_ID, "Paries Floating Assistant", NotificationManager.IMPORTANCE_LOW)
+            ch.description = "Keeps Paries floating orb and voice controls active outside the app."
+            nm.createNotificationChannel(ch)
+        }
+    }
+
+    private fun buildNotification(text: String): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+        )
+        val stopIntent = PendingIntent.getService(
+            this, 1, Intent(this, FloatingOverlayService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE
+        )
+        val callIntent = PendingIntent.getService(
+            this, 2, Intent(this, FloatingOverlayService::class.java).setAction(ACTION_TOGGLE_CALL), PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.paries_avatar)
+            .setContentTitle("Paries · پریس")
+            .setContentText(text)
+            .setOngoing(true)
+            .setContentIntent(openIntent)
+            .addAction(0, if (live.isConnected) "قطع تماس" else "تماس", callIntent)
+            .addAction(0, "خاموش کردن", stopIntent)
+            .build()
+    }
+
+    private fun updateNotification(text: String) {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.notify(NOTIF_ID, buildNotification(text))
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun showFloatingOrb() {
+        if (orbRoot != null) return
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+            alpha = vault.orbOpacity
+        }
+
+        // Draggable Paries Portrait Orb
+        val orbImg = ImageView(this).apply {
+            setImageResource(R.drawable.paries_portrait)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setStroke(dp(2), Color.parseColor("#00E5FF"))
+                setColor(Color.parseColor("#0A3B7A"))
+            }
+            clipToOutline = true
+            elevation = dp(10).toFloat()
+        }
+        val orbLp = LinearLayout.LayoutParams(dp(58), dp(58))
+        container.addView(orbImg, orbLp)
+
+        // Expandable Glass Control Dock
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(20).toFloat()
+                setColor(Color.parseColor("#E6072855"))
+                setStroke(dp(1), Color.parseColor("#9900E5FF"))
+            }
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(2), 0, dp(2), dp(6))
+        }
+        statusText = TextView(this).apply {
+            text = PariesRuntimeState.statusLabel.value
+            setTextColor(Color.WHITE)
+            textSize = 11.5f
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        recTimerText = TextView(this).apply {
+            text = ""
+            setTextColor(Color.parseColor("#FF6B8A"))
+            textSize = 11f
+        }
+        header.addView(statusText)
+        header.addView(recTimerText)
+        panel.addView(header)
+
+        // Mini PiP Screen Corner Preview inside Dock
+        val pipBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, 0, 0, dp(6))
+        }
+        val pipImg = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.parseColor("#04101E"))
+                setStroke(dp(1), Color.parseColor("#6600E5FF"))
+            }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(100))
+        }
+        pipBox.addView(pipImg)
+        pipContainer = pipBox
+        pipImage = pipImg
+        panel.addView(pipBox)
+
+        val grid = GridLayout(this).apply {
+            columnCount = 3
+        }
+        fun addBtn(label: String, bgHex: String = "#28FFFFFF", onClick: () -> Unit): TextView {
+            val tv = TextView(this).apply {
+                text = label
+                setTextColor(if (bgHex == "#00E5FF" || bgHex == "#22E58B") Color.parseColor("#041019") else Color.WHITE)
+                textSize = 10.5f
+                gravity = Gravity.CENTER
+                setPadding(dp(6), dp(9), dp(6), dp(9))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(12).toFloat()
+                    setColor(Color.parseColor(bgHex))
+                    setStroke(1, Color.parseColor("#5500E5FF"))
+                }
+                setOnClickListener { onClick() }
+            }
+            val lp = GridLayout.LayoutParams().apply {
+                width = dp(76)
+                setMargins(dp(3), dp(3), dp(3), dp(3))
+            }
+            grid.addView(tv, lp)
+            return tv
+        }
+
+        addBtn("📞 تماس", "#00E5FF") { if (live.isConnected) live.disconnect() else live.connect() }
+        addBtn("🎙️ میک") {
+            audio.micMuted = !audio.micMuted
+            Toast.makeText(this, if (audio.micMuted) "میکروفون میوت شد" else "میکروفون فعال شد", Toast.LENGTH_SHORT).show()
+        }
+        addBtn("🔊 صدا") {
+            vault.speakerMuted = !vault.speakerMuted
+            audio.speakerMuted = vault.speakerMuted
+            if (vault.speakerMuted) audio.flushSpeaker()
+            Toast.makeText(this, if (vault.speakerMuted) "صدای گوینده میوت شد" else "صدای گوینده روشن شد", Toast.LENGTH_SHORT).show()
+        }
+        addBtn("🗣 تغییرصدا", "#22E58B") {
+            val next = vault.cycleVoice()
+            PariesRuntimeState.voice.value = next
+            Toast.makeText(this, "صدای پریس: $next", Toast.LENGTH_SHORT).show()
+            if (live.isConnected) { live.disconnect(); live.connect() }
+        }
+        addBtn("⏺ فیلم") {
+            if (PariesRuntimeState.recording.value) stopScreenRecording()
+            else startScreenRecording()
+        }
+        addBtn("📺 PiP") {
+            toggleMiniPip()
+        }
+        addBtn("📸 عکس+AI") {
+            captureSingleFrame()?.let { jpg ->
+                live.sendImageJpeg(jpg)
+                live.sendText("این صفحه الان را ببین و کمک کن.")
+            } ?: Toast.makeText(this, "ابتدا از برنامه اصلی اجازه ضبط صفحه بدهید", Toast.LENGTH_SHORT).show()
+        }
+        addBtn("💬 توضیح") {
+            vault.explainMode = !vault.explainMode
+            Toast.makeText(this, if (vault.explainMode) "حالت با توضیح" else "حالت فقط اجرا", Toast.LENGTH_SHORT).show()
+        }
+        addBtn("🪟 برنامه") {
+            startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        }
+        addBtn("♾️ پس‌زمینه") {
+            vault.keepAliveBackground = !vault.keepAliveBackground
+            Toast.makeText(this, if (vault.keepAliveBackground) "پس‌زمینه فعال می‌ماند" else "با خروج بسته می‌شود", Toast.LENGTH_SHORT).show()
+        }
+        addBtn("⬅ برگشت") { PariesAccessibilityService.instance?.globalBack() }
+        addBtn("⛔ توقف", "#BE123C") {
+            audio.flushSpeaker()
+            live.disconnect()
+            if (PariesRuntimeState.recording.value) stopScreenRecording()
+        }
+
+        panel.addView(grid)
+        val panelLp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8)
+        }
+        container.addView(panel, panelLp)
+        panelView = panel
+
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        else
+            @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+
+        val dm = resources.displayMetrics
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = dm.widthPixels - dp(70)
+            y = dm.heightPixels / 3
+        }
+
+        var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var moved = false
+        orbImg.setOnTouchListener { _, ev ->
+            when (ev.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = ev.rawX; downY = ev.rawY
+                    startX = lp.x; startY = lp.y; moved = false; true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.rawX - downX; val dy = ev.rawY - downY
+                    if (abs(dx) > 10 || abs(dy) > 10) moved = true
+                    if (moved) {
+                        lp.x = (startX + dx).toInt()
+                        lp.y = (startY + dy).toInt()
+                        wm.updateViewLayout(container, lp)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) {
+                        expanded = !expanded
+                        panel.visibility = if (expanded) View.VISIBLE else View.GONE
+                    } else {
+                        // Magnetic snap to nearest left/right screen edge
+                        val mid = lp.x + dp(29)
+                        lp.x = if (mid < dm.widthPixels / 2) dp(6) else dm.widthPixels - dp(66)
+                        wm.updateViewLayout(container, lp)
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        wm.addView(container, lp)
+        orbRoot = container
+        orbParams = lp
+    }
+
+    private fun removeFloatingOrb() {
+        orbRoot?.let {
+            try { wm.removeView(it) } catch (_: Throwable) {}
+        }
+        orbRoot = null; panelView = null; statusText = null; recTimerText = null
+    }
+
+    private fun toggleMiniPip() {
+        val next = !PariesRuntimeState.pipVisible.value
+        PariesRuntimeState.pipVisible.value = next
+        pipContainer?.visibility = if (next) View.VISIBLE else View.GONE
+        if (next) {
+            if (projection == null) {
+                Toast.makeText(this, "برای نمایش زنده صفحه، از برنامه اصلی مجوز Screen Capture بدهید", Toast.LENGTH_SHORT).show()
+                return
+            }
+            captureSingleFrame()?.let { jpg ->
+                val bmp = android.graphics.BitmapFactory.decodeByteArray(jpg, 0, jpg.size)
+                pipImage?.setImageBitmap(bmp)
+            }
+        }
+    }
+
+    private fun captureSingleFrame(): ByteArray? {
+        val proj = projection ?: return null
+        val dm = DisplayMetrics()
+        @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(dm)
+        val w = (dm.widthPixels / 2).coerceAtLeast(360)
+        val h = (dm.heightPixels / 2).coerceAtLeast(640)
+        val ir = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+        val vd = proj.createVirtualDisplay("PariesSnap", w, h, dm.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, ir.surface, null, mainHandler)
+        Thread.sleep(150)
+        val img = ir.acquireLatestImage()
+        var out: ByteArray? = null
+        if (img != null) {
+            val plane = img.planes[0]
+            val buf = plane.buffer
+            val pixelStride = plane.pixelStride
+            val rowPadding = plane.rowStride - pixelStride * w
+            val bmp = Bitmap.createBitmap(w + rowPadding / pixelStride, h, Bitmap.Config.ARGB_8888)
+            bmp.copyPixelsFromBuffer(buf)
+            val cropped = Bitmap.createBitmap(bmp, 0, 0, w, h)
+            val baos = ByteArrayOutputStream()
+            cropped.compress(Bitmap.CompressFormat.JPEG, 70, baos)
+            out = baos.toByteArray()
+            lastFrameJpeg = out
+            img.close()
+        }
+        vd.release()
+        ir.close()
+        return out
+    }
+
+    private fun startScreenRecording() {
+        val proj = projection
+        if (proj == null) {
+            Toast.makeText(this, "ابتدا از صفحه اصلی برنامه دکمه «مجوز ضبط صفحه» را بزنید", Toast.LENGTH_LONG).show()
+            startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            return
+        }
+        try {
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(dm)
+            val w = (dm.widthPixels / 2) * 2
+            val h = (dm.heightPixels / 2) * 2
+            val name = "Paries_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.mp4"
+            val cv = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, name)
+                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Paries")
+                }
+            }
+            val uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv)
+            recOutputUri = uri
+            val pfd = uri?.let { contentResolver.openFileDescriptor(it, "w") }
+
+            val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this) else @Suppress("DEPRECATION") MediaRecorder()
+            rec.apply {
+                setVideoSource(MediaRecorder.VideoSource.SURFACE)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+                setVideoEncodingBitRate(3_500_000)
+                setVideoFrameRate(24)
+                setVideoSize(w, h)
+                if (pfd != null) setOutputFile(pfd.fileDescriptor)
+                else setOutputFile(File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), name).absolutePath)
+                prepare()
+            }
+            virtualDisplay = proj.createVirtualDisplay("PariesRec", w, h, dm.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, rec.surface, null, mainHandler)
+            rec.start()
+            mediaRecorder = rec
+            recStartMs = System.currentTimeMillis()
+            PariesRuntimeState.recording.value = true
+            Toast.makeText(this, "ضبط صفحه شروع شد", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "خطای ضبط: ${e.message}", Toast.LENGTH_LONG).show()
+            stopScreenRecording()
+        }
+    }
+
+    private fun stopScreenRecording() {
+        try { mediaRecorder?.stop() } catch (_: Throwable) {}
+        try { mediaRecorder?.release() } catch (_: Throwable) {}
+        try { virtualDisplay?.release() } catch (_: Throwable) {}
+        mediaRecorder = null; virtualDisplay = null
+        if (PariesRuntimeState.recording.value) {
+            PariesRuntimeState.recording.value = false
+            Toast.makeText(this, "ویدیو در Movies/Paries ذخیره شد", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun executeAndroidTool(name: String, args: JSONObject): JSONObject {
+        val a11y = PariesAccessibilityService.instance
+        val dm = resources.displayMetrics
+        return when (name) {
+            "tap_screen" -> {
+                val x = (args.optDouble("x", 500.0) / 1000.0 * dm.widthPixels).toFloat()
+                val y = (args.optDouble("y", 500.0) / 1000.0 * dm.heightPixels).toFloat()
+                JSONObject().put("ok", a11y?.tap(x, y) ?: false)
+            }
+            "swipe_screen" -> {
+                val ok = a11y?.swipe(
+                    (args.optDouble("x1") / 1000.0 * dm.widthPixels).toFloat(),
+                    (args.optDouble("y1") / 1000.0 * dm.heightPixels).toFloat(),
+                    (args.optDouble("x2") / 1000.0 * dm.widthPixels).toFloat(),
+                    (args.optDouble("y2") / 1000.0 * dm.heightPixels).toFloat()
+                ) ?: false
+                JSONObject().put("ok", ok)
+            }
+            "click_text" -> JSONObject().put("ok", a11y?.clickByText(args.optString("text")) ?: false)
+            "type_text" -> JSONObject().put("ok", a11y?.typeText(args.optString("text")) ?: false)
+            "launch_app" -> JSONObject().put("ok", a11y?.launchAppByName(args.optString("name")) ?: false)
+            "press_back" -> JSONObject().put("ok", a11y?.globalBack() ?: false)
+            "go_home" -> JSONObject().put("ok", a11y?.globalHome() ?: false)
+            "open_recents" -> JSONObject().put("ok", a11y?.globalRecents() ?: false)
+            "open_notifications" -> JSONObject().put("ok", a11y?.openNotifications() ?: false)
+            "screen_record" -> {
+                val act = args.optString("action", "status")
+                mainHandler.post { if (act == "start") startScreenRecording() else if (act == "stop") stopScreenRecording() }
+                JSONObject().put("ok", true).put("action", act)
+            }
+            "change_voice" -> {
+                val v = args.optString("voice", "Puck")
+                vault.voice = v
+                PariesRuntimeState.voice.value = v
+                mainHandler.post { if (live.isConnected) { live.disconnect(); live.connect() } }
+                JSONObject().put("ok", true).put("voice", v)
+            }
+            else -> JSONObject().put("ok", false).put("error", "Unknown tool: $name")
+        }
+    }
+
+    private fun shutdownAll() {
+        mainHandler.removeCallbacks(tickRunnable)
+        stopScreenRecording()
+        try { projection?.stop() } catch (_: Throwable) {}
+        live.disconnect()
+        audio.stop()
+        removeFloatingOrb()
+        PariesRuntimeState.serviceRunning.value = false
+    }
+
+    override fun onDestroy() {
+        shutdownAll()
+        super.onDestroy()
+    }
+}

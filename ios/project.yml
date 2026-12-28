@@ -1,0 +1,37 @@
+name: PariesIOS
+options:
+  bundleIdPrefix: com.paries
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  PariesIOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: Resources
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_NAME: Paries
+        PRODUCT_BUNDLE_IDENTIFIER: com.paries.ios
+        SWIFT_VERSION: "5.9"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+        MARKETING_VERSION: "4.0.0"
+        CURRENT_PROJECT_VERSION: "400"
+        TARGETED_DEVICE_FAMILY: "1,2"
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Paries
+        CFBundleShortVersionString: "4.0.0"
+        CFBundleVersion: "400"
+        UILaunchScreen: {}
+        UIBackgroundModes:
+          - audio
+        NSMicrophoneUsageDescription: Paries requires microphone access for real-time live voice conversations.
+        NSCameraUsageDescription: Paries optionally shares visual context when requested.
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait

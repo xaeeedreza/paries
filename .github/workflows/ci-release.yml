@@ -1,0 +1,211 @@
+name: Paries Quad-Platform CI & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to publish (e.g. v4.0.0)"
+        required: false
+        default: "v4.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows (x64 WPF .NET 10)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Publish Paries Windows x64
+        shell: pwsh
+        run: |
+          $tag = "${{ github.event.inputs.release_tag }}"
+          if (-not $tag -and "${{ github.ref_type }}" -eq "tag") { $tag = "${{ github.ref_name }}" }
+          if (-not $tag) { $tag = "v4.0.0" }
+          New-Item -ItemType Directory -Force -Path dist/win-x64, out | Out-Null
+          dotnet publish windows/src/App/GeminiLive.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/win-x64
+          Copy-Item windows/blender_bridge/paries_bridge_autostart.py dist/win-x64/paries_bridge_autostart.py -Force
+          Copy-Item dist/win-x64/Paries.exe "out/Paries-$tag-windows-x64.exe" -Force
+          Compress-Archive -Path dist/win-x64/* -DestinationPath "out/Paries-$tag-windows-x64.zip" -Force
+          Get-ChildItem out | Format-Table Name, Length -AutoSize
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paries-windows
+          path: out/*
+          if-no-files-found: error
+
+  build-android:
+    name: Build Android (APK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK 35
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Build Android Release APK
+        working-directory: android
+        run: gradle --no-daemon assembleRelease
+
+      - name: Package APK Artifact
+        run: |
+          TAG="${{ github.event.inputs.release_tag }}"
+          if [ -z "$TAG" ] && [ "${{ github.ref_type }}" = "tag" ]; then TAG="${{ github.ref_name }}"; fi
+          if [ -z "$TAG" ]; then TAG="v4.0.0"; fi
+          mkdir -p out
+          cp android/app/build/outputs/apk/release/app-release.apk "out/Paries-${TAG}-android-universal.apk"
+          ls -lh out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paries-android
+          path: out/*
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS (DMG & ZIP)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate & Build PariesMac
+        working-directory: macos
+        run: |
+          xcodegen generate
+          xcodebuild -project PariesMac.xcodeproj -scheme PariesMac -configuration Release -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+
+      - name: Package macOS ZIP & DMG
+        run: |
+          TAG="${{ github.event.inputs.release_tag }}"
+          if [ -z "$TAG" ] && [ "${{ github.ref_type }}" = "tag" ]; then TAG="${{ github.ref_name }}"; fi
+          if [ -z "$TAG" ]; then TAG="v4.0.0"; fi
+          mkdir -p out dmg_stage
+          APP_PATH=$(find macos/build -maxdepth 5 -name "Paries.app" -type d | head -n 1)
+          test -n "$APP_PATH"
+          cp -R "$APP_PATH" dmg_stage/Paries.app
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "out/Paries-${TAG}-macos-universal.zip"
+          hdiutil create -volname "Paries" -srcfolder dmg_stage -ov -format UDZO "out/Paries-${TAG}-macos-universal.dmg"
+          ls -lh out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paries-macos
+          path: out/*
+          if-no-files-found: error
+
+  build-ios:
+    name: Build iOS (Unsigned IPA)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate & Archive PariesIOS (Unsigned)
+        working-directory: ios
+        run: |
+          xcodegen generate
+          xcodebuild clean archive \
+            -project PariesIOS.xcodeproj \
+            -scheme PariesIOS \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath build/PariesIOS.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package Unsigned IPA
+        run: |
+          TAG="${{ github.event.inputs.release_tag }}"
+          if [ -z "$TAG" ] && [ "${{ github.ref_type }}" = "tag" ]; then TAG="${{ github.ref_name }}"; fi
+          if [ -z "$TAG" ]; then TAG="v4.0.0"; fi
+          mkdir -p out payload_work/Payload
+          cp -R ios/build/PariesIOS.xcarchive/Products/Applications/Paries.app payload_work/Payload/
+          (cd payload_work && zip -r "../out/Paries-${TAG}-ios-unsigned.ipa" Payload)
+          ls -lh out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paries-ios
+          path: out/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-android, build-macos, build-ios]
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Collect Release Assets & Checksums
+        run: |
+          mkdir -p release_assets
+          find artifacts -type f -exec cp {} release_assets/ \;
+          (cd release_assets && sha256sum * > SHA256SUMS.txt)
+          ls -lh release_assets/
+          cat release_assets/SHA256SUMS.txt
+
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ github.event.inputs.release_tag }}"
+          if [ -z "$TAG" ] && [ "${{ github.ref_type }}" = "tag" ]; then TAG="${{ github.ref_name }}"; fi
+          if [ -z "$TAG" ]; then TAG="v4.0.0"; fi
+          cat <<'EOF' > RELEASE_NOTES.md
+          # Paries · پریس v4.0.0 — Quad-Platform Autonomous Voice Robot
+
+          نسخهٔ چهارپلتفرمی دستیار صوتی خودکار **پریس (Paries)** با معماری مقاوم و بدون وقفه (`f32_paries_ledger.json · v4.32`).
+
+          ## دانلود مستقیم (Assets)
+          - **Windows (x64):** `Paries-v4.0.0-windows-x64.exe` و پکیج کامل `Paries-v4.0.0-windows-x64.zip` (همراه با `paries_bridge_autostart.py` نسخه ۲ برای بلندر)
+          - **Android (Universal APK):** `Paries-v4.0.0-android-universal.apk` (شامل دکمه شناور بیرون از برنامه، ضبط صفحه MP4، پیش‌نمایش کوچک PiP، تغییر ۶ صدای گوینده، سرویس پس‌زمینه قابل خاموش/روشن و Accessibility Service)
+          - **macOS (14.0+):** `Paries-v4.0.0-macos-universal.dmg` و `Paries-v4.0.0-macos-universal.zip` (MenuBarExtra + Floating `NSPanel` Orb + AppleScript/NSWorkspace + `screencapture`)
+          - **iOS (17.0+, Unsigned IPA):** `Paries-v4.0.0-ios-unsigned.ipa` (نیاز به ساین/سایدلود با Xcode یا ابزارهایی مثل AltStore / Sideloadly؛ همچنین به دلیل محدودیت سندباکس اپل، دکمه شناور سراسری خارج از برنامه روی iOS مجاز نیست و به جایش Background Audio Keep-Alive + Action Button / Shortcuts / App Intents قرار داده شده)
+          - **Checksums:** `SHA256SUMS.txt`
+
+          ## نکات امنیتی
+          - **هیچ کلید API یا اطلاعات حساسی** در بیلدها قرار داده نشده است. هر کاربر کلید `GEMINI_API_KEY` شخصی خود را درون گاوصندوق رمزنگاری‌شده دستگاه (`DPAPI` / `Android Keystore` / `Apple Keychain`) ذخیره می‌کند.
+
+          ## مهم‌ترین رفع اشکال‌ها و قابلیت‌های v4.0.0
+          - **Proactive `GoAway` Rotation** در هر دو مسیر صوتی (`gemini-4-live`) و رونویسی زنده (`gemini-transcribe-live-1`) + پاک‌سازی خودکار `ResumptionHandle` منقضی‌شده
+          - **Vision Cooldown Circuit-Breaker** (`60s` خنک‌سازی مدل خطادار، تایم‌اوت `6.5s`) برای حذف توقف‌های ۳۶ تا ۳۷ ثانیه‌ای
+          - **Blender Live Bridge v2 (`127.0.0.1:9879`)** با بازیابی خودکار `OBJECT` mode و ابزارهای `list_objects_detail`، `undo`/`redo`، `screenshot_viewport` و جلوگیری از باز شدن پنجرهٔ دوم
+          - **قفل ضدتکرار طوطی‌وار** (`>=72%` هم‌پوشانی توکن) و `420ms` گارد اکو
+          - **۳۷ ابزار دسکتاپ در ویندوز** شامل ضبط واقعی H.264 MP4، اسکرین‌شات سریع، تاریخچه کلیپ‌بورد، تله‌متری سیستم و داک شناور مغناطیسی همراه با PiP گوشهٔ صفحه
+          EOF
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" release_assets/* --clobber --repo "${{ github.repository }}"
+            gh release edit "$TAG" --notes-file RELEASE_NOTES.md --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" release_assets/* --title "Paries · پریس $TAG (Win / Android / macOS / iOS)" --notes-file RELEASE_NOTES.md --repo "${{ github.repository }}"
+          fi

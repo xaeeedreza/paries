@@ -1,0 +1,75 @@
+package com.paries.assistant
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+
+data class VoiceOption(val id: String, val label: String)
+
+object PariesVoices {
+    val ALL = listOf(
+        VoiceOption("Puck", "Puck · پسر پرانرژی"),
+        VoiceOption("Fenrir", "Fenrir · پسر پرشور"),
+        VoiceOption("Achird", "Achird · پسر صمیمی"),
+        VoiceOption("Sadachbia", "Sadachbia · پسر سرزنده"),
+        VoiceOption("fa-ir-csagent-1", "فارسی (اصفهان)"),
+        VoiceOption("Charon", "Charon · مرد آرام"),
+    )
+}
+
+class VaultStore(context: Context) {
+    private val prefs: SharedPreferences = try {
+        val masterKey = MasterKey.Builder(context)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+            .build()
+        EncryptedSharedPreferences.create(
+            context,
+            "paries_vault_v4",
+            masterKey,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
+    } catch (_: Throwable) {
+        context.getSharedPreferences("paries_settings_fallback", Context.MODE_PRIVATE)
+    }
+
+    var apiKey: String
+        get() = prefs.getString("gemini_api_key", "") ?: ""
+        set(v) { prefs.edit().putString("gemini_api_key", v.trim()).apply() }
+
+    var voice: String
+        get() = prefs.getString("voice", "Puck") ?: "Puck"
+        set(v) { prefs.edit().putString("voice", v).apply() }
+
+    var explainMode: Boolean
+        get() = prefs.getBoolean("explain_mode", true)
+        set(v) { prefs.edit().putBoolean("explain_mode", v).apply() }
+
+    var instantMode: Boolean
+        get() = prefs.getBoolean("instant_mode", true)
+        set(v) { prefs.edit().putBoolean("instant_mode", v).apply() }
+
+    var speakerMuted: Boolean
+        get() = prefs.getBoolean("speaker_muted", false)
+        set(v) { prefs.edit().putBoolean("speaker_muted", v).apply() }
+
+    var keepAliveBackground: Boolean
+        get() = prefs.getBoolean("keep_alive_bg", true)
+        set(v) { prefs.edit().putBoolean("keep_alive_bg", v).apply() }
+
+    var floatingOrbEnabled: Boolean
+        get() = prefs.getBoolean("floating_orb_enabled", true)
+        set(v) { prefs.edit().putBoolean("floating_orb_enabled", v).apply() }
+
+    var orbOpacity: Float
+        get() = prefs.getFloat("orb_opacity", 0.94f).coerceIn(0.45f, 1.0f)
+        set(v) { prefs.edit().putFloat("orb_opacity", v.coerceIn(0.45f, 1.0f)).apply() }
+
+    fun cycleVoice(): String {
+        val ids = PariesVoices.ALL.map { it.id }
+        val next = ids[(ids.indexOf(voice) + 1) % ids.size]
+        voice = next
+        return next
+    }
+}
