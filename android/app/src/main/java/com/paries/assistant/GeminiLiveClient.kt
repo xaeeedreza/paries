@@ -432,12 +432,14 @@ class GeminiLiveClient(
 
     private fun buildSetupJson(isReconnect: Boolean): JSONObject {
         val hwCard = try { DeviceIntelligence.buildCompactSystemCard(context, vault, estimatedRttMs) } catch (_: Throwable) { "" }
+        val memCard = try { MemoryEngine(context).buildPromptContext() } catch (_: Throwable) { "" }
+        val socialCard = SocialMediaEngine.buildAlgorithmPromptContext()
         val sysBase = if (vault.explainMode) {
-            "You are Paries (پریس), a fast, friendly teenage-boy Android voice assistant. Mirror Persian/English. Execute tools completely before answering briefly ONCE. Never repeat yourself."
+            "You are Paries (پریس), a complete Gemini-powered autonomous Android voice & studio assistant (teenage-boy persona). Mirror Persian/English. Execute tools completely (memory, AlarmManager scheduling, Lyria music, Nano Banana image gen/edit, Gemini TTS, Google Search grounding, Python code execution, Deep Research, Social Media strategy & Telegram channel posting) before answering briefly ONCE. Never repeat yourself. Refuse bulk automated follow/unfollow/like inflation spam."
         } else {
-            "You are Paries (پریس), an ACTION-ONLY Android voice assistant. Execute tools silently without narration."
+            "You are Paries (پریس), an ACTION-ONLY Gemini-powered Android assistant. Execute tools silently without narration. Refuse bulk follow/unfollow/like spam."
         }
-        val sys = "$sysBase\n\n$hwCard"
+        val sys = "$sysBase\n\n$hwCard\n\n$memCard\n\n$socialCard"
         val gen = JSONObject()
             .put("responseModalities", JSONArray().put("AUDIO"))
             .put(
@@ -496,5 +498,17 @@ class GeminiLiveClient(
             .put(fn("list_storage_files", "List files/folders inside Android storage subdir (e.g. Download, DCIM, Documents).", JSONObject().put("subdir", s())))
             .put(fn("open_camera_app", "Launch the system Camera app or pass switch='front'|'back' to flip live camera.", JSONObject().put("switch", s())))
             .put(fn("run_root_shell", "Run an optional superuser (su) shell command ONLY when user enabled Root in Settings on a Magisk/KernelSU rooted phone.", JSONObject().put("command", s()), "command"))
+            .put(fn("remember_fact", "Save a fact/preference/goal into 3-tier Long-Term + Semantic Vector memory (persists across restarts).", JSONObject().put("key", s()).put("value", s()).put("category", s()).put("importance", n()), "key", "value"))
+            .put(fn("recall_memory", "Search 3-tier Long-Term + Semantic memory for relevant user facts/preferences.", JSONObject().put("query", s()), "query"))
+            .put(fn("schedule_task", "Schedule a real Android AlarmManager task. action_type: reminder|check_news|open_app|social_post_draft|telegram_post|sms_draft|call_prompt|ai_task|music_job. (sms_draft payload: phone|message). NEVER schedule bulk follow/unfollow/like bots.", JSONObject().put("title", s()).put("action_type", s()).put("payload", s()).put("delay_minutes", n()).put("repeat_minutes", n()), "title", "action_type", "delay_minutes"))
+            .put(fn("list_scheduled_tasks", "List all active scheduled alarms/tasks.", JSONObject()))
+            .put(fn("cancel_scheduled_task", "Cancel a scheduled task by id.", JSONObject().put("id", s()), "id"))
+            .put(fn("generate_music", "Compose a stereo music track using Lyria 4 / 3.5 / 3-clip-preview and save to Music/Paries.", JSONObject().put("prompt", s()), "prompt"))
+            .put(fn("generate_speech_tts", "Synthesize studio narration audio using Gemini 3.8 Flash TTS.", JSONObject().put("text", s()).put("voice", s()), "text"))
+            .put(fn("web_search_grounded", "Search live Google web using native Gemini Google Search Grounding and return verified answer with links.", JSONObject().put("query", s()), "query"))
+            .put(fn("run_code_sandbox", "Execute Python code inside Google's managed Gemini code execution sandbox and return code + stdout.", JSONObject().put("task", s()), "task"))
+            .put(fn("deep_research", "Run a multi-source Persian Deep Research report with citations.", JSONObject().put("topic", s()), "topic"))
+            .put(fn("social_strategy", "Get algorithm signals, specs, and best posting times for instagram|youtube|tiktok|telegram|x|linkedin.", JSONObject().put("platform", s()), "platform"))
+            .put(fn("post_telegram_channel", "Publish a post directly to the user's OWN configured Telegram channel/chat via official Bot API.", JSONObject().put("text", s()), "text"))
     }
 }

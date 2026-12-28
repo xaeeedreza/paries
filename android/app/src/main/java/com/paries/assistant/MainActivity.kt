@@ -647,6 +647,10 @@ private fun PariesScreen(
                         shape = RoundedCornerShape(14.dp)
                     ) { Text(if (aiBusy) "..." else "ارسال", fontWeight = FontWeight.Bold) }
                 }
+            } else if (tab == "studio") {
+                StudioTab(ctx = ctx, vault = vault, activeVoice = activeVoice, modifier = Modifier.weight(1f))
+            } else if (tab == "hub") {
+                HubTab(ctx = ctx, vault = vault, modifier = Modifier.weight(1f))
             } else {
                 // Settings Tab: Keystore Vault + Live Test + 6 Voices + Guided Background/Battery + Diagnostics
                 Column(
@@ -857,6 +861,35 @@ private fun PariesScreen(
                         relayMsg?.let { (ok, msg) -> Spacer(Modifier.height(6.dp)); StatusPill(ok, msg) }
                     }
 
+                    GlassCard("📨 Telegram Bot API (اختیاری — ارسال پست زمان‌بندی‌شده به کانال خودتان)") {
+                        var tgTok by remember { mutableStateOf(vault.telegramBotToken) }
+                        var tgChat by remember { mutableStateOf(vault.telegramChatId) }
+                        var tgMsg by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            OutlinedTextField(
+                                value = tgTok, onValueChange = { tgTok = it }, singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                placeholder = { Text("123456:ABC... (BotFather Token)", color = Color(0x88CCE6FF)) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            OutlinedTextField(
+                                value = tgChat, onValueChange = { tgChat = it }, singleLine = true,
+                                placeholder = { Text("@mychannel or -100123456", color = Color(0x88CCE6FF)) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        GlassChip("✓ ذخیره تلگرام", Modifier.fillMaxWidth(), active = true) {
+                            vault.telegramBotToken = tgTok
+                            vault.telegramChatId = tgChat
+                            tgMsg = true to "✓ تنظیمات ربات تلگرام ذخیره شد!"
+                        }
+                        tgMsg?.let { (ok, m) -> Spacer(Modifier.height(4.dp)); StatusPill(ok, m) }
+                    }
+
                     GlassCard("🎙️ صدای دستیار ($activeVoice)") {
                         PariesVoices.ALL.chunked(2).forEach { row ->
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
@@ -1014,9 +1047,11 @@ private fun PariesScreen(
                     .background(Color(0x550D589B))
                     .border(1.dp, Color(0x70A5F3FC), RoundedCornerShape(18.dp))
                     .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 GlassChip("✦ خانه", Modifier.weight(1f), active = tab == "home") { tab = "home" }
+                GlassChip("🎛 استودیو", Modifier.weight(1f), active = tab == "studio") { tab = "studio" }
+                GlassChip("⏰ زمان‌بندی", Modifier.weight(1f), active = tab == "hub") { tab = "hub" }
                 GlassChip("⚙ تنظیمات", Modifier.weight(1f), active = tab == "settings") { tab = "settings" }
             }
         }

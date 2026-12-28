@@ -153,6 +153,17 @@
       "negative_rule": "Never assume JSON WebSocket APIs emit opcode 0x1 text frames only; never test Relay /health without testing RELAY_TOKEN auth.",
       "verification_gate": "next-vertex + layer-faithful probe",
       "recorded_at": "2026-12-28T18:21:33+00:00"
+    },
+    {
+      "lesson_id": "paries_v5_full_gemini_studio_memory_scheduler",
+      "signal": "artifact",
+      "operators": "F13+F22",
+      "trigger_example": "Paries v4.4.0 connected live but lacked 3-tier memory (RAM+SQLite+embedding-2 vector), AlarmManager task scheduler, Lyria 4/3.5 music, Nano Banana 3 image gen/edit, Gemini 3.8 TTS, native Google Search Grounding, Python code execution sandbox, and algorithm-aware Social Media Hub.",
+      "invariant_class": "whole_system_artifact_integrity",
+      "positive_rule": "Bind every latest verified Gemini v1beta modality (lyria-4/3.5/3-clip, nano-banana-3/2.1, gemini-3.8-flash-tts, gemini-embedding-2, google_search, code_execution) through Cloudflare Relay + local 3-tier SQLite/vector memory + AlarmManager reboot-safe scheduler + proactive habit predictor.",
+      "negative_rule": "Never guess deprecated model IDs (2.5/2.0/1.5) or implement bulk follow/unfollow/like inflation spam bots.",
+      "verification_gate": "rerender + max_abs_diff + gate",
+      "recorded_at": "2026-12-28T21:22:41+00:00"
     }
   ],
   "module_upgrades": {

@@ -127,6 +127,7 @@ class FloatingOverlayService : Service() {
 
     private lateinit var wm: WindowManager
     private lateinit var vault: VaultStore
+    private lateinit var memory: MemoryEngine
     private lateinit var audio: AudioEngine
     private val idempotency = IdempotencyGuard()
     private lateinit var live: GeminiLiveClient
@@ -200,6 +201,7 @@ class FloatingOverlayService : Service() {
         super.onCreate()
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         vault = VaultStore(this)
+        memory = MemoryEngine(this)
         PariesRuntimeState.voice.value = vault.voice
         PariesRuntimeState.serviceRunning.value = true
 
@@ -222,6 +224,7 @@ class FloatingOverlayService : Service() {
             }
         }
         val transcriptCb: (String, String) -> Unit = { role, text ->
+            memory.recordTurn(role, text)
             mainHandler.post { PariesRuntimeState.pushTranscript(role, text) }
         }
 
@@ -499,7 +502,7 @@ class FloatingOverlayService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.paries_avatar)
-            .setContentTitle("Paries · پریس v4.4.0")
+            .setContentTitle("Paries · پریس v5.0.0")
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(openIntent)
@@ -989,6 +992,7 @@ class FloatingOverlayService : Service() {
     }
 
     private fun executeAndroidTool(name: String, args: JSONObject): JSONObject {
+        memory.recordHabit(name)
         val a11y = PariesAccessibilityService.instance
         val dm = resources.displayMetrics
         return when (name) {
@@ -1102,6 +1106,106 @@ class FloatingOverlayService : Service() {
             }
             "run_root_shell" -> {
                 DeviceIntelligence.runRootShell(args.optString("command", "id"), vault.rootEnabled)
+            }
+            "remember_fact" -> {
+                val k = args.optString("key")
+                val v = args.optString("value")
+                val cat = args.optString("category", "fact")
+                val imp = args.optInt("importance", 7)
+                val ok = memory.saveMemory(k, v, cat, imp)
+                if (ok) {
+                    Thread {
+                        GeminiStudioClient.embedTextSync(vault, "$k: $v")?.let { vec ->
+                            memory.updateEmbedding(k, vec)
+                        }
+                    }.start()
+                }
+                JSONObject().put("ok", ok).put("key", k).put("stats", memory.statsJson())
+            }
+            "recall_memory" -> {
+                val q = args.optString("query")
+                val qVec = GeminiStudioClient.embedTextSync(vault, q)
+                val hits = memory.recall(q, qVec, 8)
+                val arr = org.json.JSONArray()
+                hits.forEach { m -> arr.put(JSONObject().put("key", m.key).put("value", m.value).put("category", m.category).put("vector", m.hasEmbedding)) }
+                JSONObject().put("ok", true).put("count", arr.length()).put("memories", arr)
+            }
+            "schedule_task" -> {
+                val res = PariesScheduler.scheduleTask(
+                    this,
+                    args.optString("title", "وظیفه پریس"),
+                    args.optString("action_type", "reminder"),
+                    args.optString("payload", ""),
+                    args.optDouble("delay_minutes", 10.0),
+                    args.optInt("repeat_minutes", 0)
+                )
+                JSONObject().put("ok", res.first).put("message", res.second)
+            }
+            "list_scheduled_tasks" -> {
+                val arr = org.json.JSONArray()
+                PariesScheduler.listTasks(this).forEach { t ->
+                    arr.put(JSONObject().put("id", t.id).put("title", t.title).put("type", t.actionType).put("trigger_ms", t.triggerAtMs).put("repeat_min", t.repeatMinutes))
+                }
+                JSONObject().put("ok", true).put("count", arr.length()).put("tasks", arr)
+            }
+            "cancel_scheduled_task" -> {
+                val ok = PariesScheduler.cancelTask(this, args.optString("id"))
+                JSONObject().put("ok", ok)
+            }
+            "generate_music" -> {
+                val p = args.optString("prompt")
+                GeminiStudioClient.generateMusic(this, vault, p) { r ->
+                    mainHandler.post {
+                        PariesRuntimeState.pushTranscript("model", if (r.ok) r.text else "⚠️ ${r.text}")
+                        r.audioPath?.let { GeminiStudioClient.playAudioFile(it) }
+                    }
+                }
+                JSONObject().put("ok", true).put("status", "composing_with_lyria")
+            }
+            "generate_speech_tts" -> {
+                val t = args.optString("text")
+                val v = args.optString("voice", vault.voice)
+                GeminiStudioClient.generateSpeechTts(this, vault, t, v) { r ->
+                    mainHandler.post {
+                        PariesRuntimeState.pushTranscript("model", if (r.ok) r.text else "⚠️ ${r.text}")
+                        r.audioPath?.let { GeminiStudioClient.playAudioFile(it) }
+                    }
+                }
+                JSONObject().put("ok", true).put("status", "synthesizing_tts")
+            }
+            "web_search_grounded" -> {
+                val q = args.optString("query")
+                val r = GeminiStudioClient.searchWebGroundedSync(vault, q)
+                mainHandler.post { PariesRuntimeState.pushTranscript("model", "🔎 [${r.model}]\n${r.text.take(900)}") }
+                JSONObject().put("ok", r.ok).put("model", r.model).put("answer", r.text.take(2000))
+            }
+            "run_code_sandbox" -> {
+                val task = args.optString("task")
+                GeminiStudioClient.runCodeSandbox(vault, task) { r ->
+                    mainHandler.post { PariesRuntimeState.pushTranscript("model", "🐍 [${r.model}]\n${r.text}") }
+                }
+                JSONObject().put("ok", true).put("status", "running_code_in_gemini_sandbox")
+            }
+            "deep_research" -> {
+                val topic = args.optString("topic")
+                GeminiStudioClient.deepResearch(vault, topic) { r ->
+                    mainHandler.post { PariesRuntimeState.pushTranscript("model", "🧠 [${r.model}]\n${r.text}") }
+                }
+                JSONObject().put("ok", true).put("status", "researching")
+            }
+            "social_strategy" -> {
+                val s = SocialMediaEngine.getStrategyCard(args.optString("platform", "instagram"))
+                JSONObject()
+                    .put("ok", true)
+                    .put("platform", s.name)
+                    .put("aspect", s.aspect)
+                    .put("duration", s.bestDuration)
+                    .put("algorithm_signals", s.algorithmSignals)
+                    .put("best_times_tehran", s.bestTimesTehran)
+            }
+            "post_telegram_channel" -> {
+                val r = SocialMediaEngine.postToTelegramChannelSync(vault.telegramBotToken, vault.telegramChatId, args.optString("text"))
+                JSONObject().put("ok", r.first).put("message", r.second)
             }
             else -> JSONObject().put("ok", false).put("error", "Unknown tool: $name")
         }

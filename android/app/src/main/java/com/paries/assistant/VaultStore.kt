@@ -95,6 +95,15 @@ class VaultStore(context: Context) {
         get() = prefs.getBoolean("root_enabled", false)
         set(v) { prefs.edit().putBoolean("root_enabled", v).apply() }
 
+    /** Optional official Telegram Bot API credentials for user's own channel/chat posting. */
+    var telegramBotToken: String
+        get() = prefs.getString("tg_bot_token", "") ?: ""
+        set(v) { prefs.edit().putString("tg_bot_token", v.trim()).apply() }
+
+    var telegramChatId: String
+        get() = prefs.getString("tg_chat_id", "") ?: ""
+        set(v) { prefs.edit().putString("tg_chat_id", v.trim()).apply() }
+
     fun cycleVoice(): String {
         val ids = PariesVoices.ALL.map { it.id }
         val next = ids[(ids.indexOf(voice) + 1) % ids.size]
