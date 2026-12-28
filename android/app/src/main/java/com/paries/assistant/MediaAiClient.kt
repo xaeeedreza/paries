@@ -227,24 +227,27 @@ object MediaAiClient {
 
     fun generateImage(ctx: Context, vault: VaultStore, prompt: String, onDone: (MediaAiResult) -> Unit) {
         Thread {
-            if (vault.openAiKey.isNotBlank() && (vault.aiProvider == "openai" || vault.apiKey.isBlank())) {
-                val r = generateImageOpenAi(ctx, vault.openAiKey, prompt)
-                if (r.ok || vault.apiKey.isBlank()) { onDone(r); return@Thread }
+            val relayReady = vault.useRelay && vault.relayUrl.isNotBlank()
+            val canOpenAi = relayReady || vault.openAiKey.isNotBlank()
+            val canGemini = relayReady || vault.apiKey.isNotBlank()
+            if (canOpenAi && (vault.aiProvider == "openai" || !canGemini)) {
+                val r = generateImageOpenAi(ctx, vault, prompt)
+                if (r.ok || !canGemini) { onDone(r); return@Thread }
             }
-            if (vault.apiKey.isNotBlank()) {
-                val r = generateImageGemini(ctx, vault.apiKey, prompt)
+            if (canGemini) {
+                val r = generateImageGemini(ctx, vault, prompt)
                 if (r.ok) { onDone(r); return@Thread }
-                if (vault.openAiKey.isNotBlank()) {
-                    onDone(generateImageOpenAi(ctx, vault.openAiKey, prompt))
+                if (canOpenAi) {
+                    onDone(generateImageOpenAi(ctx, vault, prompt))
                     return@Thread
                 }
                 onDone(r); return@Thread
             }
-            onDone(MediaAiResult(false, "برای تولید تصویر، کلید Gemini یا OpenAI لازم است."))
+            onDone(MediaAiResult(false, "برای تولید تصویر، کلید Gemini یا OpenAI (یا Cloudflare Relay) لازم است."))
         }.start()
     }
 
-    private fun generateImageGemini(ctx: Context, key: String, prompt: String): MediaAiResult {
+    private fun generateImageGemini(ctx: Context, vault: VaultStore, prompt: String): MediaAiResult {
         val payload = JSONObject()
             .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
             .put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("IMAGE").put("TEXT")))
@@ -278,14 +281,15 @@ object MediaAiClient {
         return MediaAiResult(false, lastErr, provider = "Gemini")
     }
 
-    private fun generateImageOpenAi(ctx: Context, key: String, prompt: String): MediaAiResult {
+    private fun generateImageOpenAi(ctx: Context, vault: VaultStore, prompt: String): MediaAiResult {
         var lastErr = "تولید تصویر OpenAI ناموفق بود."
         for (model in listOf("gpt-image-2.5-flare", "gpt-image-2", "gpt-image-1")) {
             val body = JSONObject().put("model", model).put("prompt", prompt).put("size", "1024x1024")
             try {
+                val (url, hdr) = openAiEndpoint(vault, "/v1/images/generations")
                 val req = Request.Builder()
-                    .url("https://api.openai.com/v1/images/generations")
-                    .addHeader("Authorization", "Bearer $key")
+                    .url(url)
+                    .addHeader(hdr.first, hdr.second)
                     .post(body.toString().toRequestBody(jsonType))
                     .build()
                 http.newCall(req).execute().use { resp ->
@@ -309,17 +313,19 @@ object MediaAiClient {
 
     fun generateVideo(vault: VaultStore, prompt: String, onDone: (MediaAiResult) -> Unit) {
         Thread {
-            if (vault.apiKey.isBlank()) {
-                onDone(MediaAiResult(false, "برای تولید ویدیو کلید Gemini فعال (با دسترسی Veo/Omni) لازم است."))
+            val relayReady = vault.useRelay && vault.relayUrl.isNotBlank()
+            if (vault.apiKey.isBlank() && !relayReady) {
+                onDone(MediaAiResult(false, "برای تولید ویدیو کلید Gemini فعال (با دسترسی Veo/Omni) یا Cloudflare Relay لازم است."))
                 return@Thread
             }
             val payload = JSONObject()
                 .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
                 .put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("VIDEO")))
             try {
+                val (url, hdr) = geminiEndpoint(vault, "/v1beta/models/gemini-omni-1.2-flash:generateContent")
                 val req = Request.Builder()
-                    .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-omni-1.2-flash:generateContent")
-                    .addHeader("x-goog-api-key", vault.apiKey)
+                    .url(url)
+                    .addHeader(hdr.first, hdr.second)
                     .post(payload.toString().toRequestBody(jsonType))
                     .build()
                 http.newCall(req).execute().use { resp ->
