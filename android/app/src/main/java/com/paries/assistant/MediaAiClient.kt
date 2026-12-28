@@ -317,16 +317,20 @@ object MediaAiClient {
         (0 until parts.length()).mapNotNull { parts.getJSONObject(it).optString("text").takeIf { t -> t.isNotEmpty() } }.joinToString("\n")
     } catch (_: Throwable) { "" }
 
-    private fun extractGeminiImage(raw: String): ByteArray? = try {
-        val parts = JSONObject(raw).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
-        for (i in 0 until parts.length()) {
-            val p = parts.getJSONObject(i)
-            val id = p.optJSONObject("inlineData") ?: p.optJSONObject("inline_data")
-            val b64 = id?.optString("data").orEmpty()
-            if (b64.isNotEmpty()) return Base64.decode(b64, Base64.DEFAULT)
+    private fun extractGeminiImage(raw: String): ByteArray? {
+        return try {
+            val parts = JSONObject(raw).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+            for (i in 0 until parts.length()) {
+                val p = parts.getJSONObject(i)
+                val id = p.optJSONObject("inlineData") ?: p.optJSONObject("inline_data")
+                val b64 = id?.optString("data").orEmpty()
+                if (b64.isNotEmpty()) return Base64.decode(b64, Base64.DEFAULT)
+            }
+            null
+        } catch (_: Throwable) {
+            null
         }
-        null
-    } catch (_: Throwable) { null }
+    }
 
     private fun isCodeExt(name: String): Boolean =
         listOf(".kt", ".java", ".cs", ".py", ".js", ".ts", ".html", ".css", ".json", ".xml", ".md", ".txt", ".sql", ".sh", ".ps1", ".yaml", ".yml")
