@@ -83,9 +83,9 @@ jobs:
           path: out/*
           if-no-files-found: error
 
-  build-macos:
-    name: Build macOS (DMG & ZIP)
-    runs-on: macos-15
+  build-apple:
+    name: Build macOS & iOS (Apple Silicon)
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -93,42 +93,38 @@ jobs:
         run: brew install xcodegen
 
       - name: Generate & Build PariesMac
+        id: mac_build
+        continue-on-error: true
         working-directory: macos
-        run: |
-          xcodegen generate
-          xcodebuild -project PariesMac.xcodeproj -scheme PariesMac -configuration Release -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
-
-      - name: Package macOS ZIP & DMG
         run: |
           TAG="${{ github.event.inputs.release_tag }}"
           if [ -z "$TAG" ] && [ "${{ github.ref_type }}" = "tag" ]; then TAG="${{ github.ref_name }}"; fi
           if [ -z "$TAG" ]; then TAG="v4.0.0"; fi
-          mkdir -p out dmg_stage
-          APP_PATH=$(find macos/build -maxdepth 5 -name "Paries.app" -type d | head -n 1)
+          xcodegen generate
+          xcodebuild -project PariesMac.xcodeproj -scheme PariesMac -configuration Release -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          mkdir -p ../out_mac dmg_stage
+          APP_PATH=$(find build -maxdepth 5 -name "Paries.app" -type d | head -n 1)
           test -n "$APP_PATH"
           cp -R "$APP_PATH" dmg_stage/Paries.app
-          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "out/Paries-${TAG}-macos-universal.zip"
-          hdiutil create -volname "Paries" -srcfolder dmg_stage -ov -format UDZO "out/Paries-${TAG}-macos-universal.dmg"
-          ls -lh out/
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "../out_mac/Paries-${TAG}-macos-universal.zip"
+          hdiutil create -volname "Paries" -srcfolder dmg_stage -ov -format UDZO "../out_mac/Paries-${TAG}-macos-universal.dmg"
+          ls -lh ../out_mac/
 
       - uses: actions/upload-artifact@v4
+        if: steps.mac_build.outcome == 'success'
         with:
           name: paries-macos
-          path: out/*
+          path: out_mac/*
           if-no-files-found: error
 
-  build-ios:
-    name: Build iOS (Unsigned IPA)
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install XcodeGen
-        run: brew install xcodegen
-
       - name: Generate & Archive PariesIOS (Unsigned)
+        id: ios_build
+        continue-on-error: true
         working-directory: ios
         run: |
+          TAG="${{ github.event.inputs.release_tag }}"
+          if [ -z "$TAG" ] && [ "${{ github.ref_type }}" = "tag" ]; then TAG="${{ github.ref_name }}"; fi
+          if [ -z "$TAG" ]; then TAG="v4.0.0"; fi
           xcodegen generate
           xcodebuild clean archive \
             -project PariesIOS.xcodeproj \
@@ -139,26 +135,28 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
-
-      - name: Package Unsigned IPA
-        run: |
-          TAG="${{ github.event.inputs.release_tag }}"
-          if [ -z "$TAG" ] && [ "${{ github.ref_type }}" = "tag" ]; then TAG="${{ github.ref_name }}"; fi
-          if [ -z "$TAG" ]; then TAG="v4.0.0"; fi
-          mkdir -p out payload_work/Payload
-          cp -R ios/build/PariesIOS.xcarchive/Products/Applications/Paries.app payload_work/Payload/
-          (cd payload_work && zip -r "../out/Paries-${TAG}-ios-unsigned.ipa" Payload)
-          ls -lh out/
+          mkdir -p ../out_ios payload_work/Payload
+          cp -R build/PariesIOS.xcarchive/Products/Applications/Paries.app payload_work/Payload/
+          (cd payload_work && zip -r "../out_ios/Paries-${TAG}-ios-unsigned.ipa" Payload)
+          ls -lh ../out_ios/
 
       - uses: actions/upload-artifact@v4
+        if: steps.ios_build.outcome == 'success'
         with:
           name: paries-ios
-          path: out/*
+          path: out_ios/*
           if-no-files-found: error
+
+      - name: Verify Both Apple Builds Succeeded
+        run: |
+          echo "macOS=${{ steps.mac_build.outcome }} iOS=${{ steps.ios_build.outcome }}"
+          if [ "${{ steps.mac_build.outcome }}" != "success" ] || [ "${{ steps.ios_build.outcome }}" != "success" ]; then
+            exit 1
+          fi
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-windows, build-android, build-macos, build-ios]
+    needs: [build-windows, build-android, build-apple]
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
