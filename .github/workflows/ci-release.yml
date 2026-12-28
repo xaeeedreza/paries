@@ -2,7 +2,6 @@ name: Paries Quad-Platform CI & Release
 
 on:
   push:
-    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
     inputs:
@@ -84,8 +83,8 @@ jobs:
           if-no-files-found: error
 
   build-apple:
-    name: Build macOS & iOS (Apple Silicon)
-    runs-on: macos-latest
+    name: Build macOS (Universal) & iOS (IPA) on Intel Mac
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
@@ -101,7 +100,7 @@ jobs:
           if [ -z "$TAG" ] && [ "${{ github.ref_type }}" = "tag" ]; then TAG="${{ github.ref_name }}"; fi
           if [ -z "$TAG" ]; then TAG="v4.0.0"; fi
           xcodegen generate
-          xcodebuild -project PariesMac.xcodeproj -scheme PariesMac -configuration Release -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          xcodebuild -project PariesMac.xcodeproj -scheme PariesMac -configuration Release -derivedDataPath build ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
           mkdir -p ../out_mac dmg_stage
           APP_PATH=$(find build -maxdepth 5 -name "Paries.app" -type d | head -n 1)
           test -n "$APP_PATH"
