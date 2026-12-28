@@ -17,6 +17,8 @@ public static class Native
 
     public const int SM_CXSCREEN = 0, SM_CYSCREEN = 1;
     public const int SW_RESTORE = 9;
+    public const int GWL_EXSTYLE = -20;
+    public const int WS_EX_NOACTIVATE = 0x08000000;
     public const uint CF_UNICODETEXT = 13;
     public const uint GMEM_MOVEABLE = 0x0002;
     public const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
@@ -71,6 +73,8 @@ public static class Native
     [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
     [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowLongW(IntPtr hWnd, int nIndex);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int SetWindowLongW(IntPtr hWnd, int nIndex, int dwNewLong);
     [DllImport("user32.dll")] public static extern bool OpenClipboard(IntPtr hWndNewOwner);
     [DllImport("user32.dll")] public static extern bool CloseClipboard();
     [DllImport("user32.dll")] public static extern bool EmptyClipboard();

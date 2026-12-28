@@ -33,6 +33,7 @@ public partial class MainWindow : Window
     private TextBlock? _lastModelBubble;
     private (string B64, string Mime, string Name)? _attachImg;
     private (string B64, string Mime, string Name)? _attachAud;
+    private string? _attachFilePath;
     private System.Windows.Forms.NotifyIcon? _tray;
     private FloatingOrbWindow? _orb;
     private bool _reallyClosing;
@@ -542,11 +543,30 @@ public partial class MainWindow : Window
             UpdateAttachInfo();
         }
     }
+    private void AttachFile_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog { Filter = "All Media & Files|*.mp4;*.mov;*.webm;*.mkv;*.pdf;*.txt;*.md;*.py;*.cs;*.js;*.ts;*.json;*.html;*.css;*.png;*.jpg|All|*.*" };
+        if (dlg.ShowDialog() == true)
+        {
+            _attachFilePath = dlg.FileName;
+            UpdateAttachInfo();
+        }
+    }
+    private async void GenImageBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var prompt = CmdBox.Text.Trim();
+        if (prompt.Length == 0) { AddChat("sys", "ابتدا توضیح تصویر مورد نظر را داخل کادر بنویسید و بعد 🎨 را بزنید.", false); return; }
+        CmdBox.Text = "";
+        AddChat("user", $"🎨 ساخت عکس: {prompt}", false);
+        var r = await MediaAiService.GenerateImageAsync(prompt, _settings.AiProvider);
+        AddChat(r.Ok ? "model" : "sys", r.Ok ? $"🎨 [{r.Provider}] {r.Text}" : $"⚠️ {r.Error}", false);
+    }
     private void UpdateAttachInfo()
     {
         var parts = new List<string>();
         if (_attachImg != null) parts.Add("🖼️ " + _attachImg.Value.Name);
         if (_attachAud != null) parts.Add("🎧 " + _attachAud.Value.Name);
+        if (_attachFilePath != null) parts.Add("📎 " + Path.GetFileName(_attachFilePath));
         AttachInfo.Text = string.Join("  +  ", parts);
         AttachInfo.Visibility = parts.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -558,6 +578,16 @@ public partial class MainWindow : Window
     {
         var txt = CmdBox.Text.Trim();
         CmdBox.Text = "";
+        if (_attachFilePath != null)
+        {
+            var fp = _attachFilePath; _attachFilePath = null; UpdateAttachInfo();
+            AddChat("user", $"📎 {Path.GetFileName(fp)}\n{txt}", false);
+            var t = _engine.Store.AddTask("تحلیل فایل/ویدیو", "multimodal");
+            var mr = await MediaAiService.AnalyzeMediaAsync(txt, fp, _settings.AiProvider);
+            _engine.Store.UpdateTask(t, mr.Ok ? "completed" : "failed", 100, mr.Ok ? mr.Provider : (mr.Error ?? "error"));
+            AddChat(mr.Ok ? "model" : "sys", mr.Ok ? $"[{mr.Provider}]\n{mr.Text}" : $"⚠️ {mr.Error}", false);
+            return;
+        }
         if (_attachImg != null || _attachAud != null)
         {
             var img = _attachImg; var aud = _attachAud;
@@ -566,6 +596,13 @@ public partial class MainWindow : Window
             var t = _engine.Store.AddTask("تحلیل چندوجهی", "multimodal");
             try
             {
+                if (_settings.AiProvider == "openai" && img != null && aud == null)
+                {
+                    var cr = await MediaAiService.AskOpenAiAsync(txt, img.Value.B64, img.Value.Mime);
+                    _engine.Store.UpdateTask(t, cr.Ok ? "completed" : "failed", 100, cr.Ok ? cr.Provider : (cr.Error ?? ""));
+                    AddChat(cr.Ok ? "model" : "sys", cr.Ok ? $"[{cr.Provider}]\n{cr.Text}" : $"⚠️ {cr.Error}", false);
+                    return;
+                }
                 var (r, _) = await _engine.Vision.AnalyzeAsync(txt, img?.B64, img?.Mime ?? "image/jpeg", aud?.B64, aud?.Mime ?? "audio/wav");
                 _engine.Store.UpdateTask(t, "completed", 100, r.Model, r.ElapsedMs);
                 AddChat("model", r.Text, false);
@@ -574,6 +611,13 @@ public partial class MainWindow : Window
             return;
         }
         if (txt.Length == 0) return;
+        if (_settings.AiProvider == "openai")
+        {
+            AddChat("user", txt, false);
+            var cr = await MediaAiService.AskOpenAiAsync(txt);
+            AddChat(cr.Ok ? "model" : "sys", cr.Ok ? $"[{cr.Provider}]\n{cr.Text}" : $"⚠️ {cr.Error}", false);
+            return;
+        }
         await _engine.SendTextAsync(txt);
     }
 
@@ -729,20 +773,79 @@ public partial class MainWindow : Window
     private void RefreshKeyStatus()
     {
         var (ok, src, masked) = ConfigStore.GetKeyStatus();
-        KeyStatusText.Text = ok ? $"وضعیت: {src} · {masked}" : "کلید API تنظیم نشده است.";
+        KeyStatusText.Text = ok ? $"✓ وضعیت Gemini: {src} · {masked}" : "کلید Gemini تنظیم نشده است.";
+        KeyStatusText.Foreground = ok ? new SolidColorBrush(MediaColor.FromRgb(0x22, 0xE5, 0x8B)) : new SolidColorBrush(MediaColor.FromRgb(0xFB, 0xBF, 0x24));
+
+        var (ook, osrc, omasked) = ConfigStore.GetOpenAiKeyStatus();
+        if (OaiStatusText != null)
+        {
+            OaiStatusText.Text = ook ? $"✓ وضعیت ChatGPT: {osrc} · {omasked}" : "کلید OpenAI وارد نشده (اختیاری).";
+            OaiStatusText.Foreground = ook ? new SolidColorBrush(MediaColor.FromRgb(0x22, 0xE5, 0x8B)) : (System.Windows.Media.Brush)System.Windows.Application.Current.Resources["Muted"];
+        }
+        if (ProviderStatusText != null)
+            ProviderStatusText.Text = $"موتور فعال: {(_settings.AiProvider == "openai" ? "ChatGPT (OpenAI)" : _settings.AiProvider == "gemini" ? "Gemini" : "خودکار (Gemini + ChatGPT)")}";
     }
-    private void SaveKey_Click(object sender, RoutedEventArgs e)
+    private async void SaveKey_Click(object sender, RoutedEventArgs e)
     {
-        try { ConfigStore.SaveApiKey(ApiPassBox.Password); ApiPassBox.Password = ""; RefreshKeyStatus(); }
-        catch (Exception ex) { KeyStatusText.Text = "خطا: " + ex.Message; }
+        try
+        {
+            var candidate = ApiPassBox.Password;
+            ConfigStore.SaveApiKey(candidate);
+            ApiPassBox.Password = "";
+            RefreshKeyStatus();
+            var (ok, msg) = await ConfigStore.TestApiKeyAsync();
+            KeyStatusText.Text = (ok ? "✓ ذخیره و تأیید شد · " : "✗ ذخیره شد اما خطا: ") + msg;
+            KeyStatusText.Foreground = new SolidColorBrush(ok ? MediaColor.FromRgb(0x22, 0xE5, 0x8B) : MediaColor.FromRgb(0xFF, 0x6B, 0x8A));
+        }
+        catch (Exception ex)
+        {
+            KeyStatusText.Text = "✗ خطا: " + ex.Message;
+            KeyStatusText.Foreground = new SolidColorBrush(MediaColor.FromRgb(0xFF, 0x6B, 0x8A));
+        }
     }
     private async void TestKey_Click(object sender, RoutedEventArgs e)
     {
         KeyStatusText.Text = "در حال تست...";
         var (ok, msg) = await ConfigStore.TestApiKeyAsync(ApiPassBox.Password);
         KeyStatusText.Text = (ok ? "✓ " : "✗ ") + msg;
+        KeyStatusText.Foreground = new SolidColorBrush(ok ? MediaColor.FromRgb(0x22, 0xE5, 0x8B) : MediaColor.FromRgb(0xFF, 0x6B, 0x8A));
     }
     private void ClearKey_Click(object sender, RoutedEventArgs e) { ConfigStore.ClearApiKey(); RefreshKeyStatus(); }
+
+    private async void SaveOai_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            ConfigStore.SaveOpenAiKey(OaiPassBox.Password);
+            OaiPassBox.Password = "";
+            RefreshKeyStatus();
+            var (ok, msg) = await ConfigStore.TestOpenAiKeyAsync();
+            OaiStatusText.Text = (ok ? "✓ ذخیره و تأیید شد · " : "✗ ذخیره شد اما خطا: ") + msg;
+            OaiStatusText.Foreground = new SolidColorBrush(ok ? MediaColor.FromRgb(0x22, 0xE5, 0x8B) : MediaColor.FromRgb(0xFF, 0x6B, 0x8A));
+        }
+        catch (Exception ex)
+        {
+            OaiStatusText.Text = "✗ خطا: " + ex.Message;
+            OaiStatusText.Foreground = new SolidColorBrush(MediaColor.FromRgb(0xFF, 0x6B, 0x8A));
+        }
+    }
+    private async void TestOai_Click(object sender, RoutedEventArgs e)
+    {
+        OaiStatusText.Text = "در حال تست OpenAI...";
+        var (ok, msg) = await ConfigStore.TestOpenAiKeyAsync(OaiPassBox.Password);
+        OaiStatusText.Text = (ok ? "✓ " : "✗ ") + msg;
+        OaiStatusText.Foreground = new SolidColorBrush(ok ? MediaColor.FromRgb(0x22, 0xE5, 0x8B) : MediaColor.FromRgb(0xFF, 0x6B, 0x8A));
+    }
+    private void ClearOai_Click(object sender, RoutedEventArgs e) { ConfigStore.ClearOpenAiKey(); RefreshKeyStatus(); }
+    private void Provider_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is WpfButton b && b.Tag is string p)
+        {
+            _settings.AiProvider = p;
+            ConfigStore.SaveSettings(_settings);
+            RefreshKeyStatus();
+        }
+    }
 
     private void RefreshSyncStatus()
     {

@@ -36,12 +36,13 @@
                     <Button x:Name="OrbPipBtn" Style="{StaticResource PillBtn}" Content="📺 PiP" FontSize="10" Padding="4,6" Margin="2" Click="Pip_Click"/>
 
                     <Button Style="{StaticResource PillBtn}" Content="📸 عکس+AI" FontSize="10" Padding="4,6" Margin="2" Click="ShotAsk_Click"/>
+                    <Button Style="{StaticResource PillBtn}" Content="📷 دوربین" FontSize="10" Padding="4,6" Margin="2" Click="CameraAsk_Click"/>
                     <Button x:Name="OrbExplainBtn" Style="{StaticResource PillBtn}" Content="💬 توضیح" FontSize="10" Padding="4,6" Margin="2" Click="Explain_Click"/>
-                    <Button Style="{StaticResource PillBtn}" Content="🪟 برنامه" FontSize="10" Padding="4,6" Margin="2" Click="OpenMain_Click"/>
-                </UniformGrid>
 
-                <Button Style="{StaticResource PillBtn}" Background="#FFBE123C" BorderThickness="0"
-                        Content="⛔ توقف اضطراری" FontSize="10.2" FontWeight="Bold" Padding="6,5" Margin="2,6,2,0" Click="Stop_Click"/>
+                    <Button Style="{StaticResource PillBtn}" Content="🪟 برنامه" FontSize="10" Padding="4,6" Margin="2" Click="OpenMain_Click"/>
+                    <Button Style="{StaticResource PillBtn}" Content="✕ مخفی" FontSize="10" Padding="4,6" Margin="2" Click="HideOrb_Click"/>
+                    <Button Style="{StaticResource PillBtn}" Background="#FFBE123C" BorderThickness="0" Content="⛔ توقف" FontSize="10" FontWeight="Bold" Padding="4,6" Margin="2" Click="Stop_Click"/>
+                </UniformGrid>
             </StackPanel>
         </Border>
 

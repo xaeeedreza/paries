@@ -38,6 +38,14 @@ class VaultStore(context: Context) {
         get() = prefs.getString("gemini_api_key", "") ?: ""
         set(v) { prefs.edit().putString("gemini_api_key", v.trim()).apply() }
 
+    var openAiKey: String
+        get() = prefs.getString("openai_api_key", "") ?: ""
+        set(v) { prefs.edit().putString("openai_api_key", v.trim()).apply() }
+
+    var aiProvider: String
+        get() = prefs.getString("ai_provider", "auto") ?: "auto" // auto | gemini | openai
+        set(v) { prefs.edit().putString("ai_provider", v).apply() }
+
     var voice: String
         get() = prefs.getString("voice", "Puck") ?: "Puck"
         set(v) { prefs.edit().putString("voice", v).apply() }

@@ -18,15 +18,16 @@ targets:
         SWIFT_VERSION: "5.9"
         CODE_SIGNING_ALLOWED: "NO"
         CODE_SIGNING_REQUIRED: "NO"
-        MARKETING_VERSION: "4.0.0"
-        CURRENT_PROJECT_VERSION: "400"
+        MARKETING_VERSION: "4.1.0"
+        CURRENT_PROJECT_VERSION: "410"
     info:
       path: Info.plist
       properties:
         CFBundleDisplayName: Paries
-        CFBundleShortVersionString: "4.0.0"
-        CFBundleVersion: "400"
+        CFBundleShortVersionString: "4.1.0"
+        CFBundleVersion: "410"
         NSMicrophoneUsageDescription: Paries needs microphone access for real-time voice conversation.
+        NSCameraUsageDescription: Paries needs camera access for live multimodal vision chat about objects around you.
         NSScreenCaptureUsageDescription: Paries needs screen recording access to see your screen and record videos when asked.
         NSAppleEventsUsageDescription: Paries uses AppleScript to control apps like Safari, Finder, and Music cleanly.
         LSMinimumSystemVersion: "14.0"

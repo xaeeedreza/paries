@@ -1,26 +1,38 @@
 import SwiftUI
 import ReplayKit
+import UniformTypeIdentifiers
 
 @MainActor
 final class GeminiIOSLiveClient: ObservableObject {
     static let voices = ["Puck", "Fenrir", "Achird", "Sadachbia", "fa-ir-csagent-1", "Charon"]
 
+    @Published var connState = "idle"
     @Published var connected = false
     @Published var statusLabel = "آماده اتصال"
+    @Published var lastError = ""
+    @Published var diagLog: [String] = []
     @Published var selectedVoice: String = UserDefaults.standard.string(forKey: "paries_voice") ?? "Puck"
+    @Published var aiProvider: String = UserDefaults.standard.string(forKey: "paries_provider") ?? "auto"
     @Published var keepAliveBackground: Bool = UserDefaults.standard.object(forKey: "paries_keep_bg") as? Bool ?? true
     @Published var explainMode: Bool = true
     @Published var recording = false
+    @Published var cameraActive = false
+    @Published var cameraPreview: UIImage?
+    @Published var generatedPreview: UIImage?
     @Published var messages: [(String, String)] = []
 
     private var ws: URLSessionWebSocketTask?
     private let audio = IOSAudioEngine()
+    private let camera = IOSCameraStreamer()
+    private var pendingTexts: [String] = []
+    private var setupCompleted = false
     private var userDisconnected = false
     private var resumeHandle: String?
     private var prevTurn = ""
     private var currTurn = ""
     private var hadNewInput = true
     private var suppressAudio = false
+    private var watchdogTask: Task<Void, Never>?
 
     var micMuted: Bool { get { audio.micMuted } set { audio.micMuted = newValue } }
     var speakerMuted: Bool { get { audio.speakerMuted } set { audio.speakerMuted = newValue; if newValue { audio.flushSpeaker() } } }
@@ -29,14 +41,33 @@ final class GeminiIOSLiveClient: ObservableObject {
         audio.onMicPcm16k = { [weak self] data in
             Task { @MainActor in self?.sendAudio(data) }
         }
+        camera.onFrame = { [weak self] jpg, img in
+            Task { @MainActor in
+                self?.cameraPreview = img
+                self?.sendImage(jpg)
+            }
+        }
+    }
+
+    func logDiag(_ line: String) {
+        let df = DateFormatter(); df.dateFormat = "HH:mm:ss"
+        diagLog.append("[\(df.string(from: Date()))] \(line)")
+        if diagLog.count > 25 { diagLog.removeFirst(diagLog.count - 25) }
     }
 
     func connect(isReconnect: Bool = false) {
-        let key = KeychainVault.load()
-        guard !key.isEmpty else { statusLabel = "کلید API وارد نشده"; return }
-        userDisconnected = false
-        statusLabel = "در حال اتصال..."
-        guard let url = URL(string: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=\(key)") else { return }
+        let key = KeychainVault.load().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else {
+            lastError = "کلید Gemini وارد نشده (AIza... یا AQ....)"
+            connState = "error"; statusLabel = "کلید API وارد نشده"; return
+        }
+        if ws != nil && !isReconnect { return }
+        watchdogTask?.cancel(); ws?.cancel(); ws = nil; setupCompleted = false; userDisconnected = false; lastError = ""
+        connState = "connecting"; statusLabel = "در حال اتصال..."
+        logDiag("WS connect start voice=\(selectedVoice)")
+
+        guard let enc = key.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=\(enc)") else { return }
         let sock = URLSession.shared.webSocketTask(with: url)
         ws = sock; sock.resume()
         let setup: [String: Any] = [
@@ -55,46 +86,70 @@ final class GeminiIOSLiveClient: ObservableObject {
         ]
         sendJSON(setup)
         receiveLoop(sock)
+        watchdogTask = Task {
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            if !Task.isCancelled && !setupCompleted && !userDisconnected {
+                lastError = "زمان اتصال به پایان رسید (15s) — VPN یا کلید API را بررسی کنید."
+                logDiag("TIMEOUT")
+                connState = "error"; statusLabel = "خطای اتصال (تایم‌اوت)"
+                ws?.cancel(); ws = nil
+            }
+        }
     }
 
     func disconnect() {
-        userDisconnected = true
-        ws?.cancel(with: .normalClosure, reason: nil)
-        ws = nil
-        audio.stop()
-        connected = false
-        statusLabel = "آماده اتصال"
+        userDisconnected = true; watchdogTask?.cancel(); pendingTexts.removeAll()
+        ws?.cancel(with: .normalClosure, reason: nil); ws = nil; setupCompleted = false
+        audio.stop(); connected = false; connState = "idle"; statusLabel = "آماده اتصال"
+        logDiag("Disconnected by user")
     }
+
+    func toggleCamera() {
+        cameraActive.toggle()
+        if cameraActive {
+            if ws == nil { connect() }
+            camera.start(front: false); logDiag("Camera started")
+        } else {
+            camera.stop(); cameraPreview = nil; logDiag("Camera stopped")
+        }
+    }
+
+    func flipCamera() { _ = camera.flip() }
 
     func cycleVoice() {
         let idx = Self.voices.firstIndex(of: selectedVoice) ?? 0
         selectedVoice = Self.voices[(idx + 1) % Self.voices.count]
         UserDefaults.standard.set(selectedVoice, forKey: "paries_voice")
-        if connected { disconnect(); connect() }
+        if connected || connState == "connecting" { disconnect(); connect() }
     }
 
     func sendText(_ text: String) {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        messages.append(("user", clean))
+        if !setupCompleted || ws == nil {
+            pendingTexts.append(clean)
+            if ws == nil { connect() }
+            return
+        }
         hadNewInput = true; suppressAudio = false
-        messages.append(("user", text))
-        sendJSON(["realtimeInput": ["text": text]])
+        sendJSON(["realtimeInput": ["text": clean]])
     }
 
     func toggleRecording() {
         let rec = RPScreenRecorder.shared()
-        if recording {
-            rec.stopRecording { _, _ in
-                Task { @MainActor in self.recording = false }
-            }
-        } else {
-            rec.startRecording { err in
-                Task { @MainActor in self.recording = (err == nil) }
-            }
-        }
+        if recording { rec.stopRecording { _, _ in Task { @MainActor in self.recording = false } } }
+        else { rec.startRecording { err in Task { @MainActor in self.recording = (err == nil) } } }
     }
 
     private func sendAudio(_ data: Data) {
-        guard connected else { return }
+        guard setupCompleted else { return }
         sendJSON(["realtimeInput": ["audio": ["data": data.base64EncodedString(), "mimeType": "audio/pcm;rate=16000"]]])
+    }
+
+    private func sendImage(_ data: Data) {
+        guard setupCompleted else { return }
+        sendJSON(["realtimeInput": ["video": ["data": data.base64EncodedString(), "mimeType": "image/jpeg"]]])
     }
 
     private func sendJSON(_ obj: [String: Any]) {
@@ -108,16 +163,14 @@ final class GeminiIOSLiveClient: ObservableObject {
             Task { @MainActor in
                 guard let self = self else { return }
                 switch res {
-                case .success(.string(let text)):
-                    self.handle(text); self.receiveLoop(sock)
+                case .success(.string(let text)): self.handle(text); self.receiveLoop(sock)
                 case .success: self.receiveLoop(sock)
-                case .failure:
-                    self.connected = false; self.ws = nil
-                    if !self.userDisconnected {
-                        self.resumeHandle = nil
-                        try? await Task.sleep(nanoseconds: 800_000_000)
-                        self.connect(isReconnect: false)
-                    }
+                case .failure(let err):
+                    self.watchdogTask?.cancel()
+                    self.connected = false; self.setupCompleted = false; self.ws = nil
+                    self.lastError = IOSMediaAI.diagnose(nil, err.localizedDescription)
+                    self.logDiag("WS FAIL: \(err.localizedDescription)")
+                    self.connState = "error"; self.statusLabel = "خطای اتصال"
                 }
             }
         }
@@ -127,10 +180,18 @@ final class GeminiIOSLiveClient: ObservableObject {
         guard let data = raw.data(using: .utf8),
               let msg = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         if msg["setupComplete"] != nil {
-            connected = true
+            watchdogTask?.cancel(); setupCompleted = true; connected = true; lastError = ""
+            connState = "connected"; statusLabel = "متصل · \(selectedVoice)"
+            logDiag("setupComplete OK")
             audio.start(keepAliveBackground: keepAliveBackground)
-            statusLabel = "متصل · \(selectedVoice)"
+            for t in pendingTexts { sendJSON(["realtimeInput": ["text": t]]) }
+            pendingTexts.removeAll()
             return
+        }
+        if let err = msg["error"] as? [String: Any] {
+            let m = err["message"] as? String ?? ""
+            lastError = IOSMediaAI.diagnose(err["code"] as? Int, m)
+            logDiag("ERR: \(m)")
         }
         if let sru = msg["sessionResumptionUpdate"] as? [String: Any], sru["resumable"] as? Bool == true {
             resumeHandle = sru["newHandle"] as? String ?? resumeHandle
@@ -172,8 +233,9 @@ struct PariesIOSApp: App {
     var body: some Scene {
         WindowGroup {
             PariesIOSView(live: live)
+                .environment(\.layoutDirection, .rightToLeft)
                 .onReceive(NotificationCenter.default.publisher(for: .pariesQuickConnect)) { _ in
-                    if !live.connected { live.connect() }
+                    if !live.connected && live.connState != "connecting" { live.connect() }
                 }
         }
     }
@@ -182,31 +244,93 @@ struct PariesIOSApp: App {
 struct PariesIOSView: View {
     @ObservedObject var live: GeminiIOSLiveClient
     @State private var draft = ""
-    @State private var apiKey = KeychainVault.load()
+    @State private var gemKey = KeychainVault.load()
+    @State private var oaiKey = KeychainVault.loadOpenAI()
+    @State private var gemMsg = ""
+    @State private var oaiMsg = ""
+    @State private var showKey = false
     @State private var showSettings = false
+    @State private var showGuide = false
+    @State private var showImporter = false
+    @State private var attachedURL: URL?
     @State private var orbExpanded = false
+    @State private var orbVisible = true
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
             LinearGradient(colors: [Color(red: 0.04, green: 0.24, blue: 0.52), Color(red: 0.02, green: 0.13, blue: 0.30)], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
-            VStack(spacing: 12) {
+            VStack(spacing: 10) {
                 HStack {
-                    Text("پریس · Paries iOS v4.0").font(.headline).foregroundStyle(.white)
+                    Text("پریس · iOS v4.1").font(.headline).foregroundStyle(.white)
                     Spacer()
-                    Text(live.statusLabel).font(.caption).foregroundStyle(.cyan)
+                    Circle().fill(live.connState == "connected" ? Color.green : live.connState == "connecting" ? Color.orange : live.connState == "error" ? Color.red : Color.gray).frame(width: 8, height: 8)
+                    Text(live.statusLabel).font(.caption).foregroundStyle(.cyan).lineLimit(1)
                     Button { showSettings.toggle() } label: { Image(systemName: "gearshape.fill").foregroundStyle(.white) }
                 }
                 if showSettings {
-                    VStack(spacing: 8) {
-                        SecureField("GEMINI_API_KEY (Keychain)", text: $apiKey).textFieldStyle(.roundedBorder)
-                        Button("ذخیره امن کلید") { KeychainVault.save(apiKey) }.buttonStyle(.borderedProminent)
-                        Toggle("فعال‌ماندن صدای پس‌زمینه", isOn: $live.keepAliveBackground).foregroundStyle(.white)
-                        Button("تغییر صدا: \(live.selectedVoice)") { live.cycleVoice() }.foregroundStyle(.cyan)
-                    }.padding(12).background(Color.white.opacity(0.12)).cornerRadius(16)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("کلید Gemini (AIza... یا AQ....)").font(.caption.bold()).foregroundStyle(.white)
+                            if showKey { TextField("Gemini Key", text: $gemKey).textFieldStyle(.roundedBorder) }
+                            else { SecureField("Gemini Key", text: $gemKey).textFieldStyle(.roundedBorder) }
+                            HStack {
+                                Button("✓ ذخیره") {
+                                    KeychainVault.save(gemKey)
+                                    gemMsg = "✓ ذخیره شد — در حال تست..."
+                                    Task { let (ok, m) = await IOSMediaAI.testGeminiKey(gemKey); gemMsg = "\(ok ? "✓" : "✗") \(m)" }
+                                }.buttonStyle(.borderedProminent)
+                                Button("🔍 تست") { Task { let (ok, m) = await IOSMediaAI.testGeminiKey(gemKey); gemMsg = "\(ok ? "✓" : "✗") \(m)" } }.buttonStyle(.bordered)
+                                Button(showKey ? "مخفی" : "نمایش") { showKey.toggle() }.font(.caption)
+                            }
+                            if !gemMsg.isEmpty { Text(gemMsg).font(.caption).foregroundStyle(gemMsg.hasPrefix("✓") ? .green : .red) }
+
+                            Text("کلید OpenAI / ChatGPT (sk-...)").font(.caption.bold()).foregroundStyle(.white)
+                            SecureField("OpenAI Key", text: $oaiKey).textFieldStyle(.roundedBorder)
+                            HStack {
+                                Button("✓ ذخیره ChatGPT") {
+                                    KeychainVault.saveOpenAI(oaiKey)
+                                    Task { let (ok, m) = await IOSMediaAI.testOpenAIKey(oaiKey); oaiMsg = "\(ok ? "✓" : "✗") \(m)" }
+                                }.buttonStyle(.bordered)
+                                Button("🔍 تست") { Task { let (ok, m) = await IOSMediaAI.testOpenAIKey(oaiKey); oaiMsg = "\(ok ? "✓" : "✗") \(m)" } }.buttonStyle(.bordered)
+                            }
+                            if !oaiMsg.isEmpty { Text(oaiMsg).font(.caption).foregroundStyle(oaiMsg.hasPrefix("✓") ? .green : .red) }
+                            Picker("موتور:", selection: $live.aiProvider) {
+                                Text("خودکار").tag("auto"); Text("Gemini").tag("gemini"); Text("ChatGPT").tag("openai")
+                            }.pickerStyle(.segmented).onChange(of: live.aiProvider) { _, v in UserDefaults.standard.set(v, forKey: "paries_provider") }
+
+                            Toggle("فعال‌ماندن صدای پس‌زمینه", isOn: $live.keepAliveBackground).foregroundStyle(.white)
+                            Button("تغییر صدا: \(live.selectedVoice)") { live.cycleVoice() }.foregroundStyle(.cyan)
+                            Button("راهنمای مجوزها و Action Button") { showGuide = true }.foregroundStyle(.yellow)
+                            Text("🩺 لاگ:\n" + live.diagLog.suffix(6).joined(separator: "\n")).font(.system(size: 10, design: .monospaced)).foregroundStyle(.cyan)
+                        }.padding(12)
+                    }.frame(maxHeight: 280).background(Color.white.opacity(0.12)).cornerRadius(16)
                 }
-                Button(live.connected ? "قطع تماس" : "شروع تماس صوتی") {
-                    if live.connected { live.disconnect() } else { live.connect() }
-                }.buttonStyle(.borderedProminent)
+
+                if !live.lastError.isEmpty {
+                    Text("⚠️ \(live.lastError)").font(.caption).foregroundStyle(.yellow).padding(8).frame(maxWidth: .infinity, alignment: .leading).background(Color.red.opacity(0.35)).cornerRadius(10)
+                }
+
+                HStack(spacing: 8) {
+                    Button(live.connState == "connected" ? "قطع تماس" : live.connState == "connecting" ? "لغو اتصال..." : "شروع تماس صوتی") {
+                        if live.connected || live.connState == "connecting" { live.disconnect() } else { live.connect() }
+                    }.buttonStyle(.borderedProminent)
+                    Button(live.cameraActive ? "📷 دوربین✓" : "📷 دوربین") { live.toggleCamera() }.buttonStyle(.bordered)
+                    if !orbVisible { Button("🫧") { orbVisible = true }.buttonStyle(.bordered) }
+                }
+
+                if let camImg = live.cameraPreview, live.cameraActive {
+                    ZStack(alignment: .bottomTrailing) {
+                        Image(uiImage: camImg).resizable().scaledToFill().frame(height: 120).clipped().cornerRadius(12)
+                        Button("🔄") { live.flipCamera() }.padding(6).background(Color.black.opacity(0.6)).clipShape(Circle()).padding(6)
+                    }
+                }
+                if let genImg = live.generatedPreview {
+                    ZStack(alignment: .topTrailing) {
+                        Image(uiImage: genImg).resizable().scaledToFill().frame(height: 120).clipped().cornerRadius(12)
+                        Button("✕") { live.generatedPreview = nil }.padding(6).background(Color.black.opacity(0.6)).clipShape(Circle()).padding(6)
+                    }
+                }
+
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(Array(live.messages.enumerated()), id: \.offset) { _, m in
@@ -215,26 +339,61 @@ struct PariesIOSView: View {
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }.background(Color.black.opacity(0.25)).cornerRadius(14)
-                HStack {
-                    TextField("فرمان متنی...", text: $draft).textFieldStyle(.roundedBorder)
-                    Button("ارسال") { if !draft.isEmpty { live.sendText(draft); draft = "" } }.buttonStyle(.borderedProminent)
+
+                if let u = attachedURL {
+                    HStack { Text("📎 \(u.lastPathComponent)").font(.caption).foregroundStyle(.cyan); Spacer(); Button("حذف") { attachedURL = nil }.font(.caption) }
+                }
+                HStack(spacing: 6) {
+                    Button("📎") { showImporter = true }
+                    Button("🎨") {
+                        let p = draft.isEmpty ? "تصویر مدرن حرفه‌ای" : draft; draft = ""
+                        live.messages.append(("user", "🎨 \(p)"))
+                        Task {
+                            let (_, m, img) = await IOSMediaAI.generateImage(prompt: p, provider: live.aiProvider)
+                            if let i = img { live.generatedPreview = i }
+                            live.messages.append(("model", m))
+                        }
+                    }
+                    TextField("فرمان یا پرامپت...", text: $draft).textFieldStyle(.roundedBorder)
+                    Button("ارسال") {
+                        let t = draft; draft = ""
+                        if let u = attachedURL {
+                            attachedURL = nil; live.messages.append(("user", "📎 \(u.lastPathComponent)\n\(t)"))
+                            Task { let (_, m) = await IOSMediaAI.analyze(prompt: t, fileURL: u, provider: live.aiProvider); live.messages.append(("model", m)) }
+                        } else if live.aiProvider == "openai" && !t.isEmpty {
+                            live.messages.append(("user", t))
+                            Task { let (_, m) = await IOSMediaAI.analyze(prompt: t, fileURL: nil, provider: "openai"); live.messages.append(("model", m)) }
+                        } else if !t.isEmpty { live.sendText(t) }
+                    }.buttonStyle(.borderedProminent)
                 }
             }.padding()
 
-            // In-app Floating Orb Quick Dock (Note: iOS sandbox blocks third-party system-wide overlays; Action Button/Shortcuts + Background Audio provide system-level access!)
-            VStack(alignment: .trailing, spacing: 8) {
-                if orbExpanded {
-                    VStack(spacing: 6) {
-                        Button(live.recording ? "⏹ توقف ضبط" : "⏺ فیلم‌برداری") { live.toggleRecording() }
-                        Button("🗣 \(live.selectedVoice)") { live.cycleVoice() }
-                        Button(live.micMuted ? "🔇 میک" : "🎙️ میک") { live.micMuted.toggle() }
-                        Button(live.speakerMuted ? "🔇 صدا" : "🔊 صدا") { live.speakerMuted.toggle() }
-                    }.font(.caption.bold()).foregroundStyle(.white).padding(10).background(Color.black.opacity(0.65)).cornerRadius(14)
-                }
-                Button { orbExpanded.toggle() } label: {
-                    Circle().fill(Color.cyan).frame(width: 54, height: 54).overlay(Image(systemName: "waveform").foregroundStyle(.black))
-                }
-            }.padding()
+            if orbVisible {
+                VStack(alignment: .trailing, spacing: 8) {
+                    if orbExpanded {
+                        VStack(spacing: 6) {
+                            Button(live.recording ? "⏹ توقف ضبط" : "⏺ فیلم‌برداری") { live.toggleRecording() }
+                            Button(live.cameraActive ? "📷 بستن دوربین" : "📷 دوربین زنده") { live.toggleCamera() }
+                            Button("🗣 \(live.selectedVoice)") { live.cycleVoice() }
+                            Button(live.micMuted ? "🔇 میک" : "🎙️ میک") { live.micMuted.toggle() }
+                            Button(live.speakerMuted ? "🔇 صدا" : "🔊 صدا") { live.speakerMuted.toggle() }
+                            Button("✕ مخفی دکمه") { orbExpanded = false; orbVisible = false }
+                        }.font(.caption.bold()).foregroundStyle(.white).padding(10).background(Color.black.opacity(0.75)).cornerRadius(14)
+                    }
+                    Button { orbExpanded.toggle() } label: {
+                        Circle().fill(Color.cyan).frame(width: 52, height: 52).overlay(Image(systemName: "waveform").foregroundStyle(.black))
+                    }
+                }.padding()
+            }
+        }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.image, .movie, .audio, .pdf, .plainText, .sourceCode]) { res in
+            if case .success(let u) = res { attachedURL = u }
+        }
+        .alert("راهنمای تنظیمات iOS", isPresented: $showGuide) {
+            Button("باز کردن تنظیمات") { if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) } }
+            Button("بستن", role: .cancel) {}
+        } message: {
+            Text("۱. دسترسی Microphone، Camera و Photos را برای Paries روشن کنید.\n۲. در iOS دکمه شناور روی اپ‌های دیگر توسط اپل محدود است؛ برای اجرای فوری از پس‌زمینه گزینه «فعال‌ماندن صدای پس‌زمینه» و میانبر Action Button / Shortcuts (Start Paries Voice Call) استفاده کنید.")
         }
     }
 }

@@ -274,14 +274,79 @@ public static class Desktop
         MoveMouse(x, y, normalized, durationMs, stop);
     }
 
-    public static void Drag(double x1, double y1, double x2, double y2, string button = "left", int durationMs = 260, bool normalized = true, StopGate? stop = null)
+    public static void MouseDown(string button = "left", StopGate? stop = null)
     {
-        uint down = button == "right" ? Native.MOUSEEVENTF_RIGHTDOWN : Native.MOUSEEVENTF_LEFTDOWN;
-        uint up = button == "right" ? Native.MOUSEEVENTF_RIGHTUP : Native.MOUSEEVENTF_LEFTUP;
-        MoveMouse(x1, y1, normalized, 70, stop);
+        stop?.Check();
+        uint down = button.ToLowerInvariant() switch
+        {
+            "right" => Native.MOUSEEVENTF_RIGHTDOWN,
+            "middle" => Native.MOUSEEVENTF_MIDDLEDOWN,
+            _ => Native.MOUSEEVENTF_LEFTDOWN,
+        };
         Send(MouseEv(down));
-        try { Thread.Sleep(40); MoveMouse(x2, y2, normalized, durationMs, stop); Thread.Sleep(30); }
-        finally { Send(MouseEv(up)); }
+    }
+
+    public static void MouseUp(string button = "left")
+    {
+        uint up = button.ToLowerInvariant() switch
+        {
+            "right" => Native.MOUSEEVENTF_RIGHTUP,
+            "middle" => Native.MOUSEEVENTF_MIDDLEUP,
+            _ => Native.MOUSEEVENTF_LEFTUP,
+        };
+        Send(MouseEv(up));
+    }
+
+    /// <summary>Continuous press-and-hold (e.g. Telegram/WhatsApp voice recording, long-press menus, drag-to-lock).</summary>
+    public static void MouseHold(double? x, double? y, string button = "left", int durationMs = 2000, bool normalized = true,
+        double dragOffsetX = 0, double dragOffsetY = 0, bool release = true, StopGate? stop = null)
+    {
+        stop?.Check();
+        int tx, ty;
+        if (x.HasValue && y.HasValue)
+        {
+            (tx, ty) = ResolveCoords(x.Value, y.Value, normalized);
+            MoveMouse(tx, ty, false, 70, stop);
+        }
+        else
+        {
+            (tx, ty) = CursorPos();
+        }
+        MouseDown(button, stop);
+        try
+        {
+            int hold = Math.Clamp(durationMs, 100, 30000);
+            int elapsed = 0;
+            while (elapsed < hold)
+            {
+                stop?.Check();
+                int step = Math.Min(60, hold - elapsed);
+                Thread.Sleep(step);
+                elapsed += step;
+            }
+            if (Math.Abs(dragOffsetX) >= 2 || Math.Abs(dragOffsetY) >= 2)
+            {
+                MoveMouse(tx + dragOffsetX, ty + dragOffsetY, false, 240, stop);
+                Thread.Sleep(120);
+            }
+        }
+        finally
+        {
+            if (release) { try { MouseUp(button); } catch { } }
+        }
+    }
+
+    public static void Drag(double x1, double y1, double x2, double y2, string button = "left", int durationMs = 260, bool normalized = true, StopGate? stop = null, int holdBeforeMs = 40, int holdAfterMs = 30)
+    {
+        MoveMouse(x1, y1, normalized, 70, stop);
+        MouseDown(button, stop);
+        try
+        {
+            if (holdBeforeMs > 0) Thread.Sleep(Math.Clamp(holdBeforeMs, 0, 15000));
+            MoveMouse(x2, y2, normalized, durationMs, stop);
+            if (holdAfterMs > 0) Thread.Sleep(Math.Clamp(holdAfterMs, 0, 15000));
+        }
+        finally { MouseUp(button); }
     }
 
     public static void Scroll(int deltaY, int deltaX = 0, double? x = null, double? y = null, bool normalized = true, StopGate? stop = null)
@@ -367,6 +432,30 @@ public static class Desktop
         }
     }
 
+    public static void KeyHold(string key, int durationMs = 1500, StopGate? stop = null)
+    {
+        stop?.Check(false);
+        var vks = ParseHotkey(key);
+        var pressed = new List<ushort>();
+        try
+        {
+            foreach (var vk in vks) { Send(KeyVk(vk, false)); pressed.Add(vk); Thread.Sleep(8); }
+            int hold = Math.Clamp(durationMs, 80, 30000);
+            int elapsed = 0;
+            while (elapsed < hold)
+            {
+                stop?.Check(false);
+                int step = Math.Min(60, hold - elapsed);
+                Thread.Sleep(step);
+                elapsed += step;
+            }
+        }
+        finally
+        {
+            for (int i = pressed.Count - 1; i >= 0; i--) { try { Send(KeyVk(pressed[i], true)); } catch { } Thread.Sleep(5); }
+        }
+    }
+
     // ------------------------------------------------------------------ clipboard
 
     public static string ReadClipboard()
@@ -442,7 +531,20 @@ public static class Desktop
         return new WindowInfo(hwnd.ToInt64(), sb.ToString(), ProcessNameOf(pid), (int)pid, Native.IsIconic(hwnd), r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
     }
 
-    public static WindowInfo? ActiveWindow() => Describe(Native.GetForegroundWindow());
+    public static bool IsOwnProcessWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return false;
+        if (hwnd == OwnWindow) return true;
+        Native.GetWindowThreadProcessId(hwnd, out var pid);
+        return pid == (uint)Environment.ProcessId;
+    }
+
+    public static WindowInfo? ActiveWindow()
+    {
+        var fg = Native.GetForegroundWindow();
+        if (IsOwnProcessWindow(fg) && _lastExternal != IntPtr.Zero) fg = _lastExternal;
+        return Describe(fg);
+    }
 
     public static List<WindowInfo> ListWindows(int max = 40)
     {
@@ -483,24 +585,24 @@ public static class Desktop
         return new { ok = true, window = hit.Title, process = hit.Process };
     }
 
-    /// <summary>Starts tracking the last non-own foreground window so typing never lands in our own UI.</summary>
+    /// <summary>Starts tracking the last non-own foreground window so typing never lands in our own UI or Floating Orb.</summary>
     public static void StartForegroundTracking()
     {
         if (_hook != IntPtr.Zero) return;
         _hookProc = (hk, ev, hwnd, idObj, idChild, tid, t) =>
         {
-            if (hwnd != IntPtr.Zero && hwnd != OwnWindow && Native.IsWindowVisible(hwnd)) _lastExternal = hwnd;
+            if (hwnd != IntPtr.Zero && !IsOwnProcessWindow(hwnd) && Native.IsWindowVisible(hwnd)) _lastExternal = hwnd;
         };
         _hook = Native.SetWinEventHook(Native.EVENT_SYSTEM_FOREGROUND, Native.EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _hookProc, 0, 0, Native.WINEVENT_OUTOFCONTEXT);
         var fg = Native.GetForegroundWindow();
-        if (fg != IntPtr.Zero && fg != OwnWindow) _lastExternal = fg;
+        if (fg != IntPtr.Zero && !IsOwnProcessWindow(fg)) _lastExternal = fg;
     }
 
-    /// <summary>If our own window is foreground, hand focus back to the last external app (for typing / hotkeys).</summary>
+    /// <summary>If any Paries window or Floating Orb is foreground, hand focus back to the last external app.</summary>
     public static void EnsureExternalForeground()
     {
         var fg = Native.GetForegroundWindow();
-        if (OwnWindow != IntPtr.Zero && fg == OwnWindow && _lastExternal != IntPtr.Zero)
+        if (IsOwnProcessWindow(fg) && _lastExternal != IntPtr.Zero)
         {
             ForceForeground(_lastExternal);
             Thread.Sleep(60);
@@ -753,12 +855,64 @@ public static class Desktop
     public sealed record UiaHit(string Name, string Type, int CenterX, int CenterY, bool Invoked);
 
     /// <summary>Instant element lookup by visible label inside the foreground window (no vision call). Skips OpenGL/canvas apps and enforces a real hard timeout.</summary>
-    public static UiaHit? ClickByLabel(string label, string button = "left", int clicks = 1, int budgetMs = 650, StopGate? stop = null)
+    public sealed record UiaControlInfo(string Name, string Type, int X, int Y, int NormX, int NormY, int W, int H, bool Invokable);
+
+    /// <summary>Returns structured clickable/editable controls from the active external window via native Windows UI Automation (&lt;50ms, zero vision call).</summary>
+    public static List<UiaControlInfo> InspectUiaControls(int maxItems = 70, int budgetMs = 950)
+    {
+        IntPtr fg = Native.GetForegroundWindow();
+        if (IsOwnProcessWindow(fg) && _lastExternal != IntPtr.Zero) fg = _lastExternal;
+        if (fg == IntPtr.Zero || IsCanvasApp(Describe(fg))) return new();
+        var (swW, swH) = ScreenSize();
+        var work = Task.Run(() =>
+        {
+            var list = new List<UiaControlInfo>();
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                var root = AutomationElement.FromHandle(fg);
+                var req = new CacheRequest { TreeScope = TreeScope.Element };
+                req.Add(AutomationElement.NameProperty);
+                req.Add(AutomationElement.BoundingRectangleProperty);
+                req.Add(AutomationElement.ControlTypeProperty);
+                req.Add(AutomationElement.IsOffscreenProperty);
+                req.Add(AutomationElement.IsEnabledProperty);
+                using (req.Activate())
+                {
+                    var all = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.IsOffscreenProperty, false));
+                    foreach (AutomationElement el in all)
+                    {
+                        if (sw.ElapsedMilliseconds > budgetMs || list.Count >= maxItems) break;
+                        try
+                        {
+                            var name = (el.Cached.Name ?? "").Trim();
+                            if (name.Length == 0 || !el.Cached.IsEnabled) continue;
+                            var ct = el.Cached.ControlType;
+                            if (!Clickable.Contains(ct)) continue;
+                            var r = el.Cached.BoundingRectangle;
+                            if (r.IsEmpty || r.Width < 6 || r.Height < 6) continue;
+                            int cx = (int)(r.Left + r.Width / 2), cy = (int)(r.Top + r.Height / 2);
+                            int nx = (int)Math.Round(Math.Clamp(cx / (double)Math.Max(1, swW - 1) * 1000, 0, 1000));
+                            int ny = (int)Math.Round(Math.Clamp(cy / (double)Math.Max(1, swH - 1) * 1000, 0, 1000));
+                            bool inv = ct == ControlType.Button || ct == ControlType.MenuItem || ct == ControlType.Hyperlink;
+                            list.Add(new UiaControlInfo(name.Length > 70 ? name[..70] : name, ct.ProgrammaticName.Replace("ControlType.", ""), cx, cy, nx, ny, (int)r.Width, (int)r.Height, inv));
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+            return list;
+        });
+        return work.Wait(Math.Max(400, budgetMs + 200)) ? work.Result : new();
+    }
+
+    public static UiaHit? ClickByLabel(string label, string button = "left", int clicks = 1, int budgetMs = 650, StopGate? stop = null, int holdMs = 0)
     {
         var q = label.Trim();
         if (q.Length == 0) return null;
         IntPtr fg = Native.GetForegroundWindow();
-        if (fg == OwnWindow && _lastExternal != IntPtr.Zero) fg = _lastExternal;
+        if (IsOwnProcessWindow(fg) && _lastExternal != IntPtr.Zero) fg = _lastExternal;
         var winInfo = Describe(fg);
         if (IsCanvasApp(winInfo)) return null; // Skip UIA on Blender/OpenGL/canvas windows immediately (saves 1.2s+ and prevents AppHang)
 
@@ -807,6 +961,11 @@ public static class Desktop
             if (best == null) return null;
             var rect = best.Cached.BoundingRectangle;
             int cx = (int)(rect.Left + rect.Width / 2), cy = (int)(rect.Top + rect.Height / 2);
+            if (holdMs > 0)
+            {
+                MouseHold(cx, cy, button, holdMs, false, 0, 0, true, stop);
+                return new UiaHit(bestName, bestType, cx, cy, false);
+            }
             if (button == "left" && clicks == 1)
             {
                 try

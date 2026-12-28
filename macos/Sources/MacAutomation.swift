@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import CoreGraphics
 
 enum MacAutomation {
     static var recorderProcess: Process?
@@ -37,7 +38,6 @@ enum MacAutomation {
         }
     }
 
-    /// Cross-app single-instance focus via NSWorkspace before launching!
     static func openOrFocusApp(_ name: String) -> (ok: Bool, info: String) {
         let low = name.lowercased()
         if let running = NSWorkspace.shared.runningApplications.first(where: {
@@ -49,6 +49,28 @@ enum MacAutomation {
         }
         let r = runShell("open -a \"\(name.replacingOccurrences(of: "\"", with: ""))\"")
         return (r.ok, r.ok ? "Opened \(name)" : r.stderr)
+    }
+
+    /// Continuous mouse press-and-hold via CGEvent (voice notes, long-press menus, drag-to-lock).
+    static func mouseHold(normX: Double, normY: Double, durationMs: Int) -> Bool {
+        guard let screen = NSScreen.main else { return false }
+        let pt = CGPoint(x: max(0, min(1000, normX)) / 1000.0 * screen.frame.width,
+                         y: max(0, min(1000, normY)) / 1000.0 * screen.frame.height)
+        guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left),
+              let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left) else { return false }
+        down.post(tap: .cghidEventTap)
+        usleep(useconds_t(min(max(durationMs, 100), 30000) * 1000))
+        up.post(tap: .cghidEventTap)
+        return true
+    }
+
+    static func saveFile(filename: String, content: String) -> String {
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies/Paries/generated")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let safe = filename.replacingOccurrences(of: "/", with: "_")
+        let url = dir.appendingPathComponent(safe.isEmpty ? "paries_output.txt" : safe)
+        try? content.data(using: .utf8)?.write(to: url)
+        return url.path
     }
 
     static func saveScreenshot() -> String {

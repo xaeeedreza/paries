@@ -49,7 +49,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -179,27 +179,26 @@ jobs:
           if [ -z "$TAG" ] && [ "${{ github.ref_type }}" = "tag" ]; then TAG="${{ github.ref_name }}"; fi
           if [ -z "$TAG" ]; then TAG="v4.0.0"; fi
           cat <<'EOF' > RELEASE_NOTES.md
-          # Paries · پریس v4.0.0 — Quad-Platform Autonomous Voice Robot
+          # Paries · پریس __TAG__ — Quad-Platform Multimodal AI Robot
 
-          نسخهٔ چهارپلتفرمی دستیار صوتی خودکار **پریس (Paries)** با معماری مقاوم و بدون وقفه (`f32_paries_ledger.json · v4.32`).
+          نسخهٔ ارتقایافتهٔ چهارپلتفرمی **پریس (Paries __TAG__)** با پشتیبانی همزمان از **Gemini + OpenAI ChatGPT**، **دوربین زنده**، **پیوست و تحلیل فایل/عکس/ویدیو**، **تولید تصویر/فایل/ویدیو**، **نگه‌داشتن دکمه (`locate_and_hold` / `mouse_hold` / `key_hold`)**، **UIA Tree**، **ضربدر بستن دکمه شناور (`✕`)**، و **راهنمای مرحله‌به‌مرحله تنظیمات درون برنامه**.
 
           ## دانلود مستقیم (Assets)
-          - **Windows (x64):** `Paries-v4.0.0-windows-x64.exe` و پکیج کامل `Paries-v4.0.0-windows-x64.zip` (همراه با `paries_bridge_autostart.py` نسخه ۲ برای بلندر)
-          - **Android (Universal APK):** `Paries-v4.0.0-android-universal.apk` (شامل دکمه شناور بیرون از برنامه، ضبط صفحه MP4، پیش‌نمایش کوچک PiP، تغییر ۶ صدای گوینده، سرویس پس‌زمینه قابل خاموش/روشن و Accessibility Service)
-          - **macOS (14.0+):** `Paries-v4.0.0-macos-universal.dmg` و `Paries-v4.0.0-macos-universal.zip` (MenuBarExtra + Floating `NSPanel` Orb + AppleScript/NSWorkspace + `screencapture`)
-          - **iOS (17.0+, Unsigned IPA):** `Paries-v4.0.0-ios-unsigned.ipa` (نیاز به ساین/سایدلود با Xcode یا ابزارهایی مثل AltStore / Sideloadly؛ همچنین به دلیل محدودیت سندباکس اپل، دکمه شناور سراسری خارج از برنامه روی iOS مجاز نیست و به جایش Background Audio Keep-Alive + Action Button / Shortcuts / App Intents قرار داده شده)
+          - **Windows (x64):** `Paries-__TAG__-windows-x64.exe` و `Paries-__TAG__-windows-x64.zip` (همراه با `paries_bridge_autostart.py` v2)
+          - **Android (APK):** `Paries-__TAG__-android-universal.apk`
+          - **macOS (Universal DMG & ZIP):** `Paries-__TAG__-macos-universal.dmg` و `Paries-__TAG__-macos-universal.zip`
+          - **iOS (Unsigned IPA):** `Paries-__TAG__-ios-unsigned.ipa` *(نیاز به ساین/سایدلود؛ دکمه شناور سراسری خارج از اپ توسط سندباکس اپل محدود است)*
           - **Checksums:** `SHA256SUMS.txt`
 
-          ## نکات امنیتی
-          - **هیچ کلید API یا اطلاعات حساسی** در بیلدها قرار داده نشده است. هر کاربر کلید `GEMINI_API_KEY` شخصی خود را درون گاوصندوق رمزنگاری‌شده دستگاه (`DPAPI` / `Android Keystore` / `Apple Keychain`) ذخیره می‌کند.
-
-          ## مهم‌ترین رفع اشکال‌ها و قابلیت‌های v4.0.0
-          - **Proactive `GoAway` Rotation** در هر دو مسیر صوتی (`gemini-4-live`) و رونویسی زنده (`gemini-transcribe-live-1`) + پاک‌سازی خودکار `ResumptionHandle` منقضی‌شده
-          - **Vision Cooldown Circuit-Breaker** (`60s` خنک‌سازی مدل خطادار، تایم‌اوت `6.5s`) برای حذف توقف‌های ۳۶ تا ۳۷ ثانیه‌ای
-          - **Blender Live Bridge v2 (`127.0.0.1:9879`)** با بازیابی خودکار `OBJECT` mode و ابزارهای `list_objects_detail`، `undo`/`redo`، `screenshot_viewport` و جلوگیری از باز شدن پنجرهٔ دوم
-          - **قفل ضدتکرار طوطی‌وار** (`>=72%` هم‌پوشانی توکن) و `420ms` گارد اکو
-          - **۳۷ ابزار دسکتاپ در ویندوز** شامل ضبط واقعی H.264 MP4، اسکرین‌شات سریع، تاریخچه کلیپ‌بورد، تله‌متری سیستم و داک شناور مغناطیسی همراه با PiP گوشهٔ صفحه
+          ## رفع اشکال‌های کلیدی در __TAG__
+          - **اندروید — رفع گیر کردن روی «در حال اتصال...»:** حالت اتصال سه‌مرحله‌ای، اجبار `HTTP/1.1` در OkHttp برای عبور سالم از VPNها، تایم‌اوت `15s`، صف پیام‌ها تا `setupComplete`، باکس لاگ زنده قابل کپی، نمایش دقیق خطای کلید/VPN/موقعیت جغرافیایی (`400`/`403`)
+          - **اندروید — کلید API و Dual-AI:** تأیید سبز/قرمز هنگام ذخیره، نمایش/مخفی کلید، دکمه «تست اتصال»، توضیح فرمت‌های مجاز (`AIza...` / `AQ....` / `sk-...`)، پشتیبانی همزمان از **Gemini و ChatGPT**
+          - **اندروید — دکمه شناور و راهنما:** علامت **`✕` قرمز** پایین صفحه با ویبره برای پاک کردن دکمه شناور هنگام کشیدن، راهنمای فارسی داخل برنامه قبل از رفتن به Settings (Overlay / Accessibility / Screen Capture / Battery)، `onTaskRemoved` برای فعال‌ماندن خارج از برنامه، **دوربین زنده Camera2** و چسباندن کامل RTL
+          - **ویندوز — ابزارهای حرفه‌ای (۴۷ ابزار):** افزودن `mouse_hold`، `locate_and_hold` (برای ضبط وویس تلگرام/واتساپ + قفل هندزفری با `drag_offset_y=-90`)، `key_hold`، `uia_inspect`، `uia_click`، `inspect_camera`، `generate_image`، `generate_video`، `analyze_media`، `ask_chatgpt`، پیوست فایل/ویدیو/PDF/کد و قفل `WS_EX_NOACTIVATE` روی دکمه شناور (دیگر هرگز فوکوس را از تلگرام/بلندر نمی‌دزدد!)
+          - **macOS و iOS:** هم‌ترازی کامل (`connState`, `pendingTexts`, `15s` watchdog, لاگ عیب‌یابی، تست کلید Gemini + ChatGPT، دوربین زنده `AVCaptureSession`، پیوست فایل/ویدیو، تولید تصویر/فایل، RTL، راهنمای مجوزها، و `mouseHold` + دکمه `✕` در مک)
+          - **امنیت:** هیچ کلید API داخل بیلدها قرار ندارد؛ هر کاربر کلیدهای شخصی خود را در گاوصندوق رمزنگاری‌شده دستگاه ذخیره می‌کند.
           EOF
+          sed -i "s/__TAG__/${TAG}/g" RELEASE_NOTES.md
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" release_assets/* --clobber --repo "${{ github.repository }}"
             gh release edit "$TAG" --notes-file RELEASE_NOTES.md --repo "${{ github.repository }}"

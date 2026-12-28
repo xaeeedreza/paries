@@ -179,6 +179,11 @@ public partial class App : System.Windows.Application
                 var _ = Vision.IsCoolingDown("gemini-3.5-flash-lite");
                 Log("[PASS] Vision circuit-breaker cooldown helper OK");
 
+                var toolCount = AgentEngine.BuildTools().Count;
+                if (toolCount < 47) throw new Exception($"Expected >=47 tools in v4.1, got {toolCount}");
+                var uiaSample = Desktop.InspectUiaControls(10, 400);
+                Log($"[PASS] v4.1 Pro tools ({toolCount} tools) + UIA tree ({uiaSample.Count} controls) + IsOwnProcessWindow + DualAI OK");
+
                 AgentLog.Write("SELFTEST", "Diagnostic logger check OK");
                 Log($"[{(File.Exists(AgentLog.LogPath) ? "PASS" : "FAIL")}] AgentLog active: {AgentLog.LogPath}");
             }

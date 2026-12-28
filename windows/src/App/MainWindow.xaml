@@ -128,7 +128,7 @@
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="پریس · Paries Live" FontSize="14" FontWeight="ExtraBold" TextTrimming="CharacterEllipsis"/>
-                                    <TextBlock Grid.Column="1" x:Name="LatencyText" Text="v4.0" FontSize="9.8" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" FlowDirection="LeftToRight" FontFamily="Consolas" Margin="6,0,0,0"/>
+                                    <TextBlock Grid.Column="1" x:Name="LatencyText" Text="v4.1" FontSize="9.8" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" FlowDirection="LeftToRight" FontFamily="Consolas" Margin="6,0,0,0"/>
                                 </Grid>
                                 <TextBlock x:Name="HeroSub" Text="دوکاناله · Live + Instant Interim" FontSize="10.5" Foreground="{DynamicResource Muted}" Margin="0,1,0,6"/>
 
@@ -234,13 +234,17 @@
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <Button Grid.Column="0" Style="{StaticResource PillBtn}" Content="🖼️" Width="32" Padding="0,4" Margin="0,0,4,0" Click="AttachImg_Click" ToolTip="پیوست تصویر"/>
-                                <Button Grid.Column="1" Style="{StaticResource PillBtn}" Content="🎧" Width="32" Padding="0,4" Margin="0,0,4,0" Click="AttachAud_Click" ToolTip="پیوست صوت"/>
-                                <TextBox x:Name="CmdBox" Grid.Column="2" Style="{StaticResource DarkBox}" KeyDown="CmdBox_KeyDown"/>
-                                <Button Grid.Column="3" Style="{StaticResource PrimaryBtn}" Content="ارسال" Padding="10,5" Margin="4,0,0,0" Click="SendBtn_Click"/>
+                                <Button Grid.Column="0" Style="{StaticResource PillBtn}" Content="🖼️" Width="29" Padding="0,4" Margin="0,0,3,0" Click="AttachImg_Click" ToolTip="پیوست تصویر"/>
+                                <Button Grid.Column="1" Style="{StaticResource PillBtn}" Content="🎧" Width="29" Padding="0,4" Margin="0,0,3,0" Click="AttachAud_Click" ToolTip="پیوست صوت"/>
+                                <Button Grid.Column="2" Style="{StaticResource PillBtn}" Content="📎" Width="29" Padding="0,4" Margin="0,0,3,0" Click="AttachFile_Click" ToolTip="پیوست ویدیو، PDF یا فایل کد"/>
+                                <Button Grid.Column="3" Style="{StaticResource PillBtn}" Content="🎨" Width="29" Padding="0,4" Margin="0,0,3,0" Click="GenImageBtn_Click" ToolTip="ساخت تصویر از متن کادر"/>
+                                <TextBox x:Name="CmdBox" Grid.Column="4" Style="{StaticResource DarkBox}" KeyDown="CmdBox_KeyDown"/>
+                                <Button Grid.Column="5" Style="{StaticResource PrimaryBtn}" Content="ارسال" Padding="10,5" Margin="4,0,0,0" Click="SendBtn_Click"/>
                             </Grid>
                         </Grid>
                     </Border>
@@ -361,13 +365,34 @@
                         <Border Style="{StaticResource GlassCard}">
                             <StackPanel>
                                 <TextBlock Text="🔑 کلید API (رمزنگاری Windows DPAPI)" FontSize="10.8" FontWeight="Bold"/>
-                                <TextBlock x:Name="KeyStatusText" Text="..." FontSize="10" Foreground="{DynamicResource Muted}" Margin="0,2,0,5"/>
+                                <TextBlock Text="فرمت‌های مجاز: AIza... (AI Studio) یا AQ.... (Gemini API جدید)" FontSize="9.4" Foreground="{DynamicResource Muted}" Margin="0,1,0,2"/>
+                                <TextBlock x:Name="KeyStatusText" Text="..." FontSize="10" Foreground="{DynamicResource Muted}" Margin="0,0,0,5" TextWrapping="Wrap"/>
                                 <PasswordBox x:Name="ApiPassBox" Style="{StaticResource DarkPass}" Margin="0,0,0,5"/>
                                 <UniformGrid Columns="3">
                                     <Button Style="{StaticResource PrimaryBtn}" Content="ذخیره" Margin="2,0" Click="SaveKey_Click"/>
                                     <Button Style="{StaticResource PillBtn}" Content="تست" Margin="2,0" Click="TestKey_Click"/>
                                     <Button Style="{StaticResource PillBtn}" Content="حذف" Margin="2,0" Click="ClearKey_Click"/>
                                 </UniformGrid>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource GlassCard}">
+                            <StackPanel>
+                                <TextBlock Text="🤖 کلید OpenAI / ChatGPT (رمزنگاری DPAPI)" FontSize="10.8" FontWeight="Bold"/>
+                                <TextBlock Text="فرمت: sk-... — همزمان کنار Gemini برای چت، تحلیل عکس، کد و تولید تصویر" FontSize="9.3" Foreground="{DynamicResource Muted}" Margin="0,1,0,2" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="OaiStatusText" Text="..." FontSize="10" Foreground="{DynamicResource Muted}" Margin="0,0,0,5" TextWrapping="Wrap"/>
+                                <PasswordBox x:Name="OaiPassBox" Style="{StaticResource DarkPass}" Margin="0,0,0,5"/>
+                                <UniformGrid Columns="3" Margin="0,0,0,5">
+                                    <Button Style="{StaticResource PrimaryBtn}" Content="ذخیره" Margin="2,0" Click="SaveOai_Click"/>
+                                    <Button Style="{StaticResource PillBtn}" Content="تست" Margin="2,0" Click="TestOai_Click"/>
+                                    <Button Style="{StaticResource PillBtn}" Content="حذف" Margin="2,0" Click="ClearOai_Click"/>
+                                </UniformGrid>
+                                <UniformGrid Columns="3">
+                                    <Button Style="{StaticResource PillBtn}" Content="خودکار" Margin="2,0" Tag="auto" Click="Provider_Click"/>
+                                    <Button Style="{StaticResource PillBtn}" Content="Gemini" Margin="2,0" Tag="gemini" Click="Provider_Click"/>
+                                    <Button Style="{StaticResource PillBtn}" Content="ChatGPT" Margin="2,0" Tag="openai" Click="Provider_Click"/>
+                                </UniformGrid>
+                                <TextBlock x:Name="ProviderStatusText" Text="موتور فعال: خودکار" FontSize="9.5" Foreground="{DynamicResource Accent}" Margin="2,4,0,0"/>
                             </StackPanel>
                         </Border>
 

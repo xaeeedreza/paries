@@ -1,13 +1,18 @@
 package com.paries.assistant
 
+import android.os.Handler
+import android.os.Looper
 import android.util.Base64
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 
 class GeminiLiveClient(
@@ -17,12 +22,21 @@ class GeminiLiveClient(
     private val onTranscript: (String, String) -> Unit,
     private val onToolExecute: (String, JSONObject) -> JSONObject
 ) {
+    // Force HTTP/1.1 + tight timeouts to eliminate ALPN/HTTP2 WebSocket hangs on mobile VPNs (v2ray/Xray/TUN).
     private val client = OkHttpClient.Builder()
-        .pingInterval(20, TimeUnit.SECONDS)
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val pendingTexts = ConcurrentLinkedQueue<String>()
+
     @Volatile private var ws: WebSocket? = null
+    @Volatile private var setupCompleted = false
     @Volatile private var userDisconnected = false
     @Volatile private var resumeHandle: String? = null
     @Volatile private var prevTurnText = ""
@@ -30,23 +44,111 @@ class GeminiLiveClient(
     @Volatile private var hadNewInputOrTool = true
     @Volatile private var suppressAudio = false
     @Volatile private var reconnectAttempts = 0
+    @Volatile private var connectStartMs = 0L
 
-    val isConnected: Boolean get() = ws != null
+    private val watchdogRunnable = Runnable {
+        if (!setupCompleted && ws != null && !userDisconnected) {
+            val err = "زمان اتصال به پایان رسید (15s) — VPN یا دسترسی به Google API را بررسی کنید."
+            PariesRuntimeState.pushDiag("TIMEOUT: $err")
+            PariesRuntimeState.lastError.value = err
+            userDisconnected = true
+            try { ws?.cancel() } catch (_: Throwable) {}
+            ws = null
+            onStatus("error", "خطای اتصال (تایم‌اوت)")
+        }
+    }
+
+    val isConnected: Boolean get() = ws != null && setupCompleted
+    val isConnecting: Boolean get() = ws != null && !setupCompleted
+
+    companion object {
+        private val diagHttp = OkHttpClient.Builder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .build()
+
+        fun testApiKey(rawKey: String, onDone: (ok: Boolean, message: String) -> Unit) {
+            val key = rawKey.trim()
+            if (key.length < 12 || key.any { it.isWhitespace() }) {
+                onDone(false, "فرمت کلید نامعتبر است (حداقل ۱۲ کاراکتر بدون فاصله؛ مثل AIza... یا AQ....)")
+                return
+            }
+            Thread {
+                val t0 = System.currentTimeMillis()
+                try {
+                    val req = Request.Builder()
+                        .url("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100")
+                        .addHeader("x-goog-api-key", key)
+                        .get()
+                        .build()
+                    diagHttp.newCall(req).execute().use { resp ->
+                        val ms = System.currentTimeMillis() - t0
+                        val body = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) {
+                            val hint = diagnoseError(resp.code, body)
+                            PariesRuntimeState.pushDiag("TEST FAIL HTTP ${resp.code} (${ms}ms): ${body.take(180)}")
+                            onDone(false, "HTTP ${resp.code} (${ms}ms) — $hint")
+                            return@Thread
+                        }
+                        val count = try { JSONObject(body).optJSONArray("models")?.length() ?: 0 } catch (_: Throwable) { 0 }
+                        val hasLive = body.contains("gemini-4-live", ignoreCase = true)
+                        PariesRuntimeState.pushDiag("TEST OK HTTP 200 (${ms}ms) models=$count live=$hasLive")
+                        onDone(true, "متصل (${ms}ms) · $count مدل · Gemini 4 Live: ${if (hasLive) "✓" else "✗"}")
+                    }
+                } catch (t: Throwable) {
+                    val ms = System.currentTimeMillis() - t0
+                    val msg = "خطای شبکه (${ms}ms): ${t.javaClass.simpleName}: ${t.message ?: "no detail"}"
+                    PariesRuntimeState.pushDiag("TEST ERR: $msg")
+                    onDone(false, "$msg — VPN یا اینترنت را بررسی کنید.")
+                }
+            }.start()
+        }
+
+        fun diagnoseError(httpCode: Int?, raw: String): String {
+            val l = raw.lowercase()
+            return when {
+                l.contains("user location is not supported") -> "محدودیت موقعیت جغرافیایی (IP ایران/VPN ناسازگار) — VPN را روی آمریکا/اروپا بگذارید."
+                l.contains("api_key_invalid") || l.contains("api key not valid") || httpCode == 400 && l.contains("key") -> "کلید API نامعتبر یا ناقص است (کلید AIza... یا AQ.... را دوباره کپی کنید)."
+                httpCode == 401 -> "احراز هویت رد شد (کلید اشتباه است)."
+                httpCode == 403 || l.contains("permission") || l.contains("billing") -> "دسترسی کلید محدود یا Generative Language API غیرفعال است."
+                httpCode == 429 || l.contains("quota") -> "سقف استفاده (Quota) پر شده است."
+                l.contains("timeout") || l.contains("timed out") -> "تایم‌اوت شبکه — VPN را بررسی یا تعویض کنید."
+                l.contains("unable to resolve host") || l.contains("unknownhost") -> "خطای DNS — اینترنت یا تونل VPN قطع است."
+                else -> raw.take(140).ifBlank { "خطای ناشناخته" }
+            }
+        }
+    }
 
     fun connect(isReconnect: Boolean = false) {
-        val key = vault.apiKey
+        val key = vault.apiKey.trim()
         if (key.isBlank()) {
-            onStatus("idle", "کلید API وارد نشده")
+            val err = "کلید API وارد نشده — از تب تنظیمات کلید AIza... یا AQ.... را ذخیره کنید."
+            PariesRuntimeState.lastError.value = err
+            onStatus("error", "کلید API وارد نشده")
             return
         }
+        if (ws != null && !isReconnect) return
+        mainHandler.removeCallbacks(watchdogRunnable)
+        try { ws?.cancel() } catch (_: Throwable) {}
+        ws = null
+        setupCompleted = false
         userDisconnected = false
         if (!isReconnect) reconnectAttempts = 0
-        onStatus("acting", if (isReconnect) "در حال اتصال مجدد..." else "در حال اتصال...")
+        connectStartMs = System.currentTimeMillis()
+        PariesRuntimeState.lastError.value = ""
+        val label = if (isReconnect) "در حال اتصال (${reconnectAttempts}/3)..." else "در حال اتصال..."
+        onStatus("connecting", label)
+        PariesRuntimeState.pushDiag("WS connect start voice=${vault.voice} keyLen=${key.length} reconnect=$isReconnect")
 
-        val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$key"
+        val encKey = try { URLEncoder.encode(key, "UTF-8") } catch (_: Throwable) { key }
+        val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$encKey"
         val req = Request.Builder().url(url).build()
-        ws = client.newWebSocket(req, object : WebSocketListener() {
+        mainHandler.postDelayed(watchdogRunnable, 15000L)
+
+        val sock = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                PariesRuntimeState.pushDiag("WS open HTTP ${response.code} (${System.currentTimeMillis() - connectStartMs}ms), sending setup...")
                 webSocket.send(buildSetupJson(isReconnect).toString())
             }
 
@@ -55,81 +157,155 @@ class GeminiLiveClient(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                ws = null
+                mainHandler.removeCallbacks(watchdogRunnable)
+                if (ws === webSocket) ws = null
+                setupCompleted = false
+                PariesRuntimeState.pushDiag("WS closed code=$code reason=$reason")
                 val stale = reason.contains("not found", true) || reason.contains("expired", true) || code == 1008
                 if (stale) resumeHandle = null
+                val fatal = code == 1007 || reason.contains("key", true) || reason.contains("location", true) || reason.contains("quota", true)
+                if (fatal) {
+                    val hint = diagnoseError(code, reason)
+                    PariesRuntimeState.lastError.value = hint
+                    onStatus("error", "خطای اتصال ($code)")
+                    return
+                }
                 if (!userDisconnected && reconnectAttempts < 3) {
                     reconnectAttempts++
                     Thread {
-                        Thread.sleep(700)
-                        connect(isReconnect = !stale && !resumeHandle.isNullOrEmpty())
+                        Thread.sleep(800L * reconnectAttempts)
+                        if (!userDisconnected) connect(isReconnect = !stale && !resumeHandle.isNullOrEmpty())
                     }.start()
-                } else {
-                    onStatus("idle", "قطع شد ($code)")
+                } else if (!userDisconnected) {
+                    val hint = diagnoseError(code, reason)
+                    PariesRuntimeState.lastError.value = "قطع شد ($code): $hint"
+                    onStatus("error", "قطع شد ($code)")
                 }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                ws = null
-                if (!userDisconnected && reconnectAttempts < 3) {
+                mainHandler.removeCallbacks(watchdogRunnable)
+                if (ws === webSocket) ws = null
+                setupCompleted = false
+                val httpCode = response?.code
+                val respBody = try { response?.body?.string().orEmpty() } catch (_: Throwable) { "" }
+                val raw = "$respBody ${t.message.orEmpty()}".trim()
+                val hint = diagnoseError(httpCode, raw)
+                PariesRuntimeState.pushDiag("WS FAIL http=$httpCode err=${t.javaClass.simpleName}: ${raw.take(220)}")
+
+                val fatal = httpCode in listOf(400, 401, 403, 404, 429) ||
+                    raw.contains("location is not supported", true) ||
+                    raw.contains("api key not valid", true)
+                if (fatal || userDisconnected) {
+                    PariesRuntimeState.lastError.value = if (httpCode != null) "HTTP $httpCode: $hint" else hint
+                    onStatus("error", if (httpCode != null) "خطای HTTP $httpCode" else "خطای اتصال")
+                    return
+                }
+                if (reconnectAttempts < 3) {
                     reconnectAttempts++
+                    onStatus("connecting", "تلاش مجدد (${reconnectAttempts}/3)...")
                     Thread {
-                        Thread.sleep(1000)
-                        connect(isReconnect = false)
+                        Thread.sleep(1000L * reconnectAttempts)
+                        if (!userDisconnected) connect(isReconnect = false)
                     }.start()
                 } else {
-                    onStatus("idle", "خطای اتصال: ${t.message}")
+                    PariesRuntimeState.lastError.value = hint
+                    onStatus("error", "خطای اتصال — تنظیمات را ببینید")
                 }
             }
         })
+        ws = sock
     }
 
     fun disconnect() {
         userDisconnected = true
-        ws?.close(1000, "user_close")
+        mainHandler.removeCallbacks(watchdogRunnable)
+        pendingTexts.clear()
+        setupCompleted = false
+        try { ws?.close(1000, "user_close") } catch (_: Throwable) {}
         ws = null
         audio.flushSpeaker()
+        audio.stop()
+        PariesRuntimeState.pushDiag("WS disconnected by user")
         onStatus("idle", "آماده اتصال")
     }
 
+    fun reconnectNow() {
+        disconnect()
+        userDisconnected = false
+        connect(isReconnect = false)
+    }
+
     fun sendAudioPcm16k(pcm: ByteArray) {
+        if (!setupCompleted) return
         val sock = ws ?: return
         val b64 = Base64.encodeToString(pcm, Base64.NO_WRAP)
         sock.send("""{"realtimeInput":{"audio":{"data":"$b64","mimeType":"audio/pcm;rate=16000"}}}""")
     }
 
     fun sendImageJpeg(jpeg: ByteArray) {
+        if (!setupCompleted) return
         val sock = ws ?: return
         val b64 = Base64.encodeToString(jpeg, Base64.NO_WRAP)
         sock.send("""{"realtimeInput":{"video":{"data":"$b64","mimeType":"image/jpeg"}}}""")
     }
 
     fun sendText(text: String) {
-        val sock = ws ?: return
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        onTranscript("user", clean)
+        if (!setupCompleted || ws == null) {
+            pendingTexts.add(clean)
+            PariesRuntimeState.pushDiag("Queued text until setupComplete (${pendingTexts.size})")
+            if (ws == null) connect()
+            return
+        }
+        sendTextImmediate(clean)
+    }
+
+    private fun sendTextImmediate(text: String) {
         hadNewInputOrTool = true
         suppressAudio = false
         val body = JSONObject().put("realtimeInput", JSONObject().put("text", text))
-        sock.send(body.toString())
-        onTranscript("user", text)
+        ws?.send(body.toString())
     }
 
     private fun handleMessage(raw: String) {
         val msg = try { JSONObject(raw) } catch (_: Throwable) { return }
         if (msg.has("setupComplete")) {
-            audio.start()
+            mainHandler.removeCallbacks(watchdogRunnable)
+            setupCompleted = true
+            reconnectAttempts = 0
+            PariesRuntimeState.lastError.value = ""
+            val ms = System.currentTimeMillis() - connectStartMs
+            PariesRuntimeState.pushDiag("setupComplete OK in ${ms}ms")
+            try {
+                audio.start()
+            } catch (t: Throwable) {
+                PariesRuntimeState.pushDiag("Audio start warn: ${t.message}")
+                PariesRuntimeState.lastError.value = "دسترسی میکروفون فعال نیست (${t.message}) — فقط چت متنی فعال است."
+            }
             onStatus("connected", if (vault.explainMode) "متصل · ${vault.voice}" else "متصل · فقط اجرا")
+            while (pendingTexts.isNotEmpty()) {
+                val p = pendingTexts.poll() ?: break
+                sendTextImmediate(p)
+            }
             return
+        }
+        msg.optJSONObject("error")?.let { err ->
+            val m = err.optString("message", err.toString())
+            val code = err.optInt("code", 0)
+            PariesRuntimeState.pushDiag("SERVER ERROR $code: $m")
+            PariesRuntimeState.lastError.value = diagnoseError(code, m)
         }
         msg.optJSONObject("sessionResumptionUpdate")?.let { sru ->
             if (sru.optBoolean("resumable")) resumeHandle = sru.optString("newHandle", resumeHandle)
         }
         if (msg.has("goAway")) {
-            // Proactive rotation before server abruptly closes
+            PariesRuntimeState.pushDiag("GoAway received -> rotating in 4s")
             Thread {
                 Thread.sleep(4000)
-                if (!userDisconnected) {
-                    ws?.close(1000, "proactive_rotate")
-                }
+                if (!userDisconnected) ws?.close(1000, "proactive_rotate")
             }.start()
         }
         msg.optJSONObject("toolCall")?.optJSONArray("functionCalls")?.let { arr ->
@@ -245,6 +421,10 @@ class GeminiLiveClient(
             .put(fn("open_recents", "Open Android Recent Apps switcher.", JSONObject()))
             .put(fn("open_notifications", "Pull down notification shade.", JSONObject()))
             .put(fn("screen_record", "Start or stop Android screen recording (MP4).", JSONObject().put("action", s()), "action"))
+            .put(fn("generate_image", "Generate a real image from prompt using Gemini or ChatGPT and save to Gallery.", JSONObject().put("prompt", s()), "prompt"))
+            .put(fn("generate_video", "Request video generation from prompt using Gemini Omni/Veo.", JSONObject().put("prompt", s()), "prompt"))
+            .put(fn("ask_chatgpt", "Ask OpenAI ChatGPT (if user saved an OpenAI API key) for coding, writing, or second opinions.", JSONObject().put("prompt", s()), "prompt"))
+            .put(fn("create_file", "Save generated code/text/HTML/Python/JSON file into Documents/Paries.", JSONObject().put("filename", s()).put("content", s()), "filename", "content"))
             .put(fn("change_voice", "Change Paries speaking voice (Puck/Fenrir/Achird/Sadachbia/fa-ir-csagent-1/Charon).", JSONObject().put("voice", s()), "voice"))
     }
 }

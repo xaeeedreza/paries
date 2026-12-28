@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -72,6 +73,15 @@ public partial class FloatingOrbWindow : Window
         };
         _timer.Start();
         RefreshButtons();
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        // Prevent Floating Orb from EVER stealing focus from Telegram, Blender, Chrome, etc.!
+        var hwnd = new WindowInteropHelper(this).Handle;
+        int ex = Native.GetWindowLongW(hwnd, Native.GWL_EXSTYLE);
+        Native.SetWindowLongW(hwnd, Native.GWL_EXSTYLE, ex | Native.WS_EX_NOACTIVATE);
     }
 
     private void RefreshButtons()
@@ -158,6 +168,13 @@ public partial class FloatingOrbWindow : Window
         OrbStatusText.Text = $"ذخیره: {Path.GetFileName(p)}";
         if (_engine.IsConnected) await _engine.SendTextAsync("صفحه الان را بررسی کن و اگر کاری نیمه‌تمام است کاملش کن.");
     }
+    private async void CameraAsk_Click(object sender, RoutedEventArgs e)
+    {
+        OrbStatusText.Text = "در حال بررسی دوربین...";
+        var res = await _engine.ExecuteToolAsync("inspect_camera", new System.Text.Json.Nodes.JsonObject { ["question"] = "این تصویر دوربین را کوتاه و دقیق فارسی توضیح بده." });
+        OrbStatusText.Text = res["ok"]?.GetValue<bool>() == true ? "تحلیل دوربین ارسال شد ✓" : (res["error"]?.ToString() ?? "دوربین یافت نشد");
+    }
+    private void HideOrb_Click(object sender, RoutedEventArgs e) => Hide();
     private void Explain_Click(object sender, RoutedEventArgs e) { _engine.ApplyExplainMode(!_engine.Settings.ExplainMode); RefreshButtons(); }
     private void OpenMain_Click(object sender, RoutedEventArgs e) => _showMain();
     private void Stop_Click(object sender, RoutedEventArgs e) => _engine.Stop.Trigger("orb_emergency_stop");

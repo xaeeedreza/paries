@@ -19,19 +19,24 @@ targets:
         CODE_SIGNING_ALLOWED: "NO"
         CODE_SIGNING_REQUIRED: "NO"
         CODE_SIGN_IDENTITY: ""
-        MARKETING_VERSION: "4.0.0"
-        CURRENT_PROJECT_VERSION: "400"
+        MARKETING_VERSION: "4.1.0"
+        CURRENT_PROJECT_VERSION: "410"
         TARGETED_DEVICE_FAMILY: "1,2"
     info:
       path: Info.plist
       properties:
         CFBundleDisplayName: Paries
-        CFBundleShortVersionString: "4.0.0"
-        CFBundleVersion: "400"
+        CFBundleShortVersionString: "4.1.0"
+        CFBundleVersion: "410"
         UILaunchScreen: {}
         UIBackgroundModes:
           - audio
         NSMicrophoneUsageDescription: Paries requires microphone access for real-time live voice conversations.
-        NSCameraUsageDescription: Paries optionally shares visual context when requested.
+        NSCameraUsageDescription: Paries uses the camera for live multimodal vision chat about objects around you.
+        NSPhotoLibraryAddUsageDescription: Paries saves generated images to Photos when requested.
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight

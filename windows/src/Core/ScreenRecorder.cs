@@ -126,6 +126,29 @@ public sealed class ScreenRecorder : IDisposable
         return path;
     }
 
+    /// <summary>Captures a single live webcam frame via ffmpeg DirectShow for multimodal real-world Vision chat.</summary>
+    public static (bool Ok, byte[] Jpeg, string? Device, string? Error) CaptureWebcamFrame()
+    {
+        var ff = Desktop.WhichOnPath("ffmpeg.exe") ?? Desktop.WhichOnPath("ffmpeg");
+        if (ff == null) return (false, Array.Empty<byte>(), null, "ffmpeg not found for webcam capture.");
+        var devScan = Desktop.RunProcess(ff, new[] { "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy" }, 6);
+        var m = System.Text.RegularExpressions.Regex.Match(devScan.Stderr + "\n" + devScan.Stdout, "\"([^\"]+)\"\\s*\\(video\\)");
+        if (!m.Success) return (false, Array.Empty<byte>(), null, "No webcam device detected.");
+        var device = m.Groups[1].Value;
+        var tmp = Path.Combine(Path.GetTempPath(), $"paries_cam_{Guid.NewGuid():N}.jpg");
+        try
+        {
+            var cap = Desktop.RunProcess(ff, new[] { "-y", "-hide_banner", "-f", "dshow", "-i", $"video={device}", "-frames:v", "1", "-q:v", "5", tmp }, 10);
+            if (!File.Exists(tmp)) return (false, Array.Empty<byte>(), device, $"Webcam grab failed: {cap.Stderr}");
+            var bytes = File.ReadAllBytes(tmp);
+            return (true, bytes, device, null);
+        }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+        }
+    }
+
     public void Dispose()
     {
         if (IsRecording) Stop();

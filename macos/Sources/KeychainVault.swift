@@ -3,9 +3,8 @@ import Security
 
 enum KeychainVault {
     private static let service = "com.paries.assistant"
-    private static let account = "gemini_api_key"
 
-    static func save(_ value: String) {
+    static func save(_ value: String, account: String = "gemini_api_key") {
         let data = Data(value.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -18,7 +17,7 @@ enum KeychainVault {
         SecItemAdd(attrs as CFDictionary, nil)
     }
 
-    static func load() -> String {
+    static func load(account: String = "gemini_api_key") -> String {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -30,8 +29,14 @@ enum KeychainVault {
         guard SecItemCopyMatching(query as CFDictionary, &ref) == errSecSuccess,
               let data = ref as? Data,
               let str = String(data: data, encoding: .utf8) else {
-            return ProcessInfo.processInfo.environment["GEMINI_API_KEY"] ?? ""
+            if account == "gemini_api_key" {
+                return ProcessInfo.processInfo.environment["GEMINI_API_KEY"] ?? ""
+            }
+            return ProcessInfo.processInfo.environment["OPENAI_API_KEY"] ?? ""
         }
         return str
     }
+
+    static func saveOpenAI(_ value: String) { save(value, account: "openai_api_key") }
+    static func loadOpenAI() -> String { load(account: "openai_api_key") }
 }

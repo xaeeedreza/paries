@@ -23,6 +23,7 @@ public sealed class AppSettings
     public bool ShowFloatingOrb { get; set; } = true;
     public bool KeepAliveInBackground { get; set; } = true;
     public double OrbOpacity { get; set; } = 0.94;
+    public string AiProvider { get; set; } = "auto"; // auto | gemini | openai
 }
 
 /// <summary>DPAPI-encrypted API key vault (compatible with %LOCALAPPDATA%\GeminiVoiceAgent\config.dpapi) + app settings.</summary>
@@ -106,6 +107,62 @@ public static class ConfigStore
             if (existing.Count > 0) WriteDpapiDict(existing);
             else if (File.Exists(KeyFile)) File.Delete(KeyFile);
         }
+    }
+
+    public static string GetOpenAiKey()
+    {
+        var d = ReadDpapiDict();
+        if (d.TryGetValue("openai_api_key", out var el) && el.ValueKind == JsonValueKind.String)
+        {
+            var s = (el.GetString() ?? "").Trim();
+            if (s.Length > 0) return s;
+        }
+        return (Environment.GetEnvironmentVariable("OPENAI_API_KEY") ?? "").Trim();
+    }
+
+    public static (bool Configured, string Source, string Masked) GetOpenAiKeyStatus()
+    {
+        var d = ReadDpapiDict();
+        string saved = d.TryGetValue("openai_api_key", out var el) && el.ValueKind == JsonValueKind.String ? (el.GetString() ?? "").Trim() : "";
+        string env = (Environment.GetEnvironmentVariable("OPENAI_API_KEY") ?? "").Trim();
+        if (saved.Length > 0) return (true, "DPAPI Vault", Mask(saved));
+        if (env.Length > 0) return (true, "Environment", Mask(env));
+        return (false, "None", "");
+    }
+
+    public static void SaveOpenAiKey(string key)
+    {
+        var clean = key.Trim();
+        if (clean.Length < 15 || clean.Any(char.IsWhiteSpace)) throw new ArgumentException("فرمت کلید OpenAI نامعتبر است (معمولاً با sk- شروع می‌شود).");
+        var existing = ReadDpapiDict().ToDictionary(kv => kv.Key, kv => (object)kv.Value);
+        existing["openai_api_key"] = clean;
+        WriteDpapiDict(existing);
+    }
+
+    public static void ClearOpenAiKey()
+    {
+        var existing = ReadDpapiDict().ToDictionary(kv => kv.Key, kv => (object)kv.Value);
+        if (existing.Remove("openai_api_key"))
+        {
+            if (existing.Count > 0) WriteDpapiDict(existing);
+            else if (File.Exists(KeyFile)) File.Delete(KeyFile);
+        }
+    }
+
+    public static async Task<(bool Ok, string Message)> TestOpenAiKeyAsync(string? candidate = null)
+    {
+        var key = string.IsNullOrWhiteSpace(candidate) ? GetOpenAiKey() : candidate.Trim();
+        if (string.IsNullOrWhiteSpace(key)) return (false, "کلید OpenAI وارد نشده است.");
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.openai.com/v1/models");
+        req.Headers.Add("Authorization", $"Bearer {key}");
+        using var resp = await http.SendAsync(req).ConfigureAwait(false);
+        var body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode) return (false, $"HTTP {(int)resp.StatusCode} ({sw.ElapsedMilliseconds}ms)");
+        int count = 0;
+        try { count = JsonDocument.Parse(body).RootElement.GetProperty("data").GetArrayLength(); } catch { }
+        return (true, $"ChatGPT متصل ({sw.ElapsedMilliseconds}ms) · {count} مدل فعال ✓");
     }
 
     public static async Task<(bool Ok, string Message)> TestApiKeyAsync(string? candidate = null)

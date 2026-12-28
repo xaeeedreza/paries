@@ -121,12 +121,15 @@ public sealed class AgentEngine : IAsyncDisposable
               "Produce ZERO spoken words for normal successful actions unless asked or reporting a real error. NEVER repeat yourself!";
 
         return basePrompt +
-            "\n\nCore Autonomous Robot Architecture (32 tools — execute end-to-end until DONE unless interrupted):\n" +
+            "\n\nCore Autonomous Robot Architecture (47 tools — execute end-to-end until DONE unless interrupted):\n" +
             "- COMPLETION RULE: NEVER stop after 2 clicks or 1 snippet! Verify each step's result (screen_changed, stdout, exit_code, or inspect_screen) and finish the entire task cleanly.\n" +
+            "- HOLD-TO-RECORD & LONG-PRESS RULE (CRITICAL): For Telegram/WhatsApp voice messages, push-to-talk, or long-press menus, NEVER use `locate_and_click` (single click) and NEVER hallucinate that you held a button! ALWAYS use `locate_and_hold` (or `mouse_hold`) with `duration_ms` (e.g. `3000..15000`; set `drag_offset_y=-90` in Telegram to slide up and lock hands-free recording!) or `key_hold`. Honestly note that the mic button records the user's real microphone audio while held.\n" +
+            "- WINDOW & UIA PRECISION RULE: ALWAYS call `focus_window` or `open_app` BEFORE clicking inside an app window. For standard desktop apps (Telegram, Chrome, Explorer, VS Code, Settings), call `uia_inspect` / `uia_click` FIRST (exact controls in <50ms, zero vision cost!) before falling back to Vision `locate_and_click`.\n" +
+            "- LIVE CAMERA VISION: Use `inspect_camera` whenever the user asks about something in front of their webcam/physical world.\n" +
             "- SINGLE-WINDOW RULE (ALL APPS): `open_app` automatically focuses an already-open window instead of opening duplicates! NEVER pass `new_instance=true` unless the user explicitly asks for a second window.\n" +
             "- BLENDER / 3D RULE (CRITICAL): `blender_exec` runs LIVE inside the single already-open Blender viewport via port 9879 (ZERO new windows, returns exact `objects` list and Python `error` traceback!). Always check `ok`, `error`, and `objects` before telling the user it succeeded. Default `background=false` so it NEVER spawns headless copies or duplicate windows! If `already_running_no_bridge=true`, do NOT open another Blender — tell the user briefly to restart Blender once so the live bridge activates (or use F3/GUI on the focused window).\n" +
             "- MULTI-STEP / RESEARCH / DOWNLOAD: Use `execute_goal` for complex multi-stage goals, `web_search` + `http_fetch` + `http_download` to find and pull docs/assets/addons/installers from the internet, `write_file`/`read_file`/`list_dir` to author & inspect code/configs, `run_python` for Python scripts, and `run_shell` (PowerShell) / `run_cmd` (CMD) for full system orchestration.\n" +
-            "- VERIFICATION RULE: Every GUI/hotkey tool returns `screen_changed` & `diff_pct`. If `screen_changed` is false when you expected a dialog to close/open, DO NOT claim it succeeded — check with `inspect_screen` or switch strategy immediately!\n" +
+            "- VERIFICATION RULE: Every GUI/hotkey/hold tool returns `screen_changed` & `diff_pct`. If `screen_changed` is false when you expected a dialog to close/open, DO NOT claim it succeeded — check with `inspect_screen` or switch strategy immediately!\n" +
             "- ANTI-LOOP & ANTI-REPEAT: Execute tools ONE step at a time when state depends on the previous step (e.g. wait after F3/F4/Esc before clicking). NEVER repeat a completion announcement more than ONCE. If you receive [ANTI-LOOP], switch method immediately.\n" +
             "- Never bypass OS UAC; inside Paries, SafeMode controls auto-approval.\n" +
             "- Respect EmergencyStopException immediately.\n\n" +
@@ -762,8 +765,104 @@ public sealed class AgentEngine : IAsyncDisposable
                 Desktop.MoveMouse(Dbl(args, "x"), Dbl(args, "y"), true, 90, Stop);
                 return new JsonObject { ["ok"] = true };
             case "mouse_drag":
-                Desktop.Drag(Dbl(args, "x1"), Dbl(args, "y1"), Dbl(args, "x2"), Dbl(args, "y2"), Str(args, "button", "left"), 260, true, Stop);
+                Desktop.Drag(Dbl(args, "x1"), Dbl(args, "y1"), Dbl(args, "x2"), Dbl(args, "y2"), Str(args, "button", "left"), Int(args, "duration_ms", 260), true, Stop, Int(args, "hold_before_ms", 40), Int(args, "hold_after_ms", 30));
                 return new JsonObject { ["ok"] = true };
+            case "mouse_hold":
+            {
+                var sigBefore = Desktop.CaptureGraySignature();
+                int dur = Math.Clamp(Int(args, "duration_ms", 2500), 100, 30000);
+                double? hx = args.ContainsKey("x") ? Dbl(args, "x") : null;
+                double? hy = args.ContainsKey("y") ? Dbl(args, "y") : null;
+                Desktop.EnsureExternalForeground();
+                Desktop.MouseHold(hx, hy, Str(args, "button", "left"), dur, true, Dbl(args, "drag_offset_x", 0), Dbl(args, "drag_offset_y", 0), Bool(args, "release", true), Stop);
+                await Task.Delay(120, ct).ConfigureAwait(false);
+                double diff = Desktop.DiffPercent(sigBefore, Desktop.CaptureGraySignature());
+                return new JsonObject { ["ok"] = true, ["held_ms"] = dur, ["screen_changed"] = diff >= 0.4, ["diff_pct"] = diff };
+            }
+            case "locate_and_hold":
+            {
+                string target = Str(args, "target_description"), btn = Str(args, "button", "left");
+                int dur = Math.Clamp(Int(args, "duration_ms", 3000), 100, 30000);
+                double dx = Dbl(args, "drag_offset_x", 0), dy = Dbl(args, "drag_offset_y", 0);
+                bool release = Bool(args, "release", true);
+                if (string.IsNullOrWhiteSpace(target)) return new JsonObject { ["ok"] = false, ["error"] = "target_description is empty." };
+                Desktop.EnsureExternalForeground();
+                var aw = Desktop.ActiveWindow();
+                var awLabel = aw != null ? $"{aw.Process}: {aw.Title}" : "";
+                var shot = Desktop.CaptureJpeg(1280, 72);
+                var loc = await Vision.LocateAsync(shot.Base64, target, awLabel, ct).ConfigureAwait(false);
+                if (!loc.Found || loc.Confidence < 0.3)
+                    return new JsonObject { ["ok"] = false, ["error"] = $"Not found: {target}", ["active_window"] = awLabel, ["reason"] = loc.Reason };
+                var (px, py) = Desktop.ResolveCoords(loc.X, loc.Y, true);
+                var sigBefore = Desktop.CaptureGraySignature();
+                Desktop.MouseHold(px, py, btn, dur, false, dx, dy, release, Stop);
+                await Task.Delay(140, ct).ConfigureAwait(false);
+                double diff = Desktop.DiffPercent(sigBefore, Desktop.CaptureGraySignature());
+                var after = Desktop.CaptureJpeg(960, 58, (px, py));
+                ScreenPreview?.Invoke(after.Jpeg);
+                if (_live?.IsOpen == true) _ = _live.SendVideoFrameAsync(after.Jpeg);
+                return new JsonObject { ["ok"] = true, ["label"] = loc.Label, ["x"] = px, ["y"] = py, ["held_ms"] = dur, ["drag_offset_y"] = dy, ["released"] = release, ["screen_changed"] = diff >= 0.4, ["diff_pct"] = diff };
+            }
+            case "key_hold":
+            {
+                string key = Str(args, "key");
+                int dur = Math.Clamp(Int(args, "duration_ms", 1500), 80, 30000);
+                Desktop.EnsureExternalForeground();
+                Desktop.KeyHold(key, dur, Stop);
+                return new JsonObject { ["ok"] = true, ["key"] = key, ["held_ms"] = dur };
+            }
+            case "uia_inspect":
+            {
+                var aw = Desktop.ActiveWindow();
+                var controls = await Task.Run(() => Desktop.InspectUiaControls(Math.Clamp(Int(args, "max_items", 65), 10, 120)), ct).ConfigureAwait(false);
+                var arr = new JsonArray();
+                foreach (var c in controls)
+                    arr.Add(new JsonObject { ["name"] = c.Name, ["type"] = c.Type, ["nx"] = c.NormX, ["ny"] = c.NormY, ["inv"] = c.Invokable });
+                return new JsonObject { ["ok"] = true, ["active_window"] = aw != null ? $"{aw.Process}: {aw.Title}" : "", ["count"] = controls.Count, ["controls"] = arr };
+            }
+            case "uia_click":
+            {
+                string label = Str(args, "name");
+                string btn = Str(args, "button", "left");
+                int clicks = Int(args, "clicks", 1);
+                int holdMs = Int(args, "hold_ms", 0);
+                var hit = Desktop.ClickByLabel(label, btn, clicks, 900, Stop, holdMs);
+                return hit != null
+                    ? new JsonObject { ["ok"] = true, ["via"] = "uia", ["label"] = hit.Name, ["type"] = hit.Type, ["x"] = hit.CenterX, ["y"] = hit.CenterY, ["held_ms"] = holdMs }
+                    : new JsonObject { ["ok"] = false, ["error"] = $"UIA control not found: {label}" };
+            }
+            case "inspect_camera":
+            {
+                var cam = await Task.Run(ScreenRecorder.CaptureWebcamFrame, ct).ConfigureAwait(false);
+                if (!cam.Ok) return new JsonObject { ["ok"] = false, ["error"] = cam.Error };
+                var b64 = Convert.ToBase64String(cam.Jpeg);
+                var q = Str(args, "question", "Describe clearly what you see in front of the camera.");
+                var vr = await Vision.InspectAsync(b64, q).ConfigureAwait(false);
+                ScreenPreview?.Invoke(cam.Jpeg);
+                if (_live?.IsOpen == true) _ = _live.SendVideoFrameAsync(cam.Jpeg);
+                return new JsonObject { ["ok"] = true, ["device"] = cam.Device, ["analysis"] = vr.Text, ["model"] = vr.Model, ["ms"] = vr.ElapsedMs };
+            }
+            case "generate_image":
+            {
+                var gr = await MediaAiService.GenerateImageAsync(Str(args, "prompt"), Str(args, "provider", Settings.AiProvider), Str(args, "dest_path", ""), ct).ConfigureAwait(false);
+                if (gr.Ok && gr.SavedPath != null) Transcript?.Invoke("sys", $"🎨 {gr.Text} ({gr.Provider})", false);
+                return new JsonObject { ["ok"] = gr.Ok, ["provider"] = gr.Provider, ["path"] = gr.SavedPath, ["info"] = gr.Text, ["error"] = gr.Error };
+            }
+            case "generate_video":
+            {
+                var vr = await MediaAiService.GenerateVideoAsync(Str(args, "prompt"), ct).ConfigureAwait(false);
+                return new JsonObject { ["ok"] = vr.Ok, ["provider"] = vr.Provider, ["info"] = vr.Text, ["error"] = vr.Error };
+            }
+            case "analyze_media":
+            {
+                var mr = await MediaAiService.AnalyzeMediaAsync(Str(args, "prompt", "Analyze this file in Persian."), Str(args, "file_path"), Str(args, "provider", Settings.AiProvider), ct).ConfigureAwait(false);
+                return new JsonObject { ["ok"] = mr.Ok, ["provider"] = mr.Provider, ["analysis"] = mr.Text, ["error"] = mr.Error };
+            }
+            case "ask_chatgpt":
+            {
+                var cr = await MediaAiService.AskOpenAiAsync(Str(args, "prompt"), null, null, null, Str(args, "model", "gpt-4o-mini"), ct).ConfigureAwait(false);
+                return new JsonObject { ["ok"] = cr.Ok, ["provider"] = cr.Provider, ["reply"] = cr.Text, ["error"] = cr.Error };
+            }
             case "mouse_scroll":
                 Desktop.Scroll(Int(args, "delta_y", -3), Int(args, "delta_x", 0), args.ContainsKey("x") ? Dbl(args, "x") : null, args.ContainsKey("y") ? Dbl(args, "y") : null, true, Stop);
                 return new JsonObject { ["ok"] = true };
@@ -962,7 +1061,17 @@ public sealed class AgentEngine : IAsyncDisposable
             Fn("mouse_click", "Click at normalized 0..1000 coords.", new() { ["x"] = N(), ["y"] = N(), ["button"] = S(), ["clicks"] = N() }),
             Fn("mouse_hover", "Hover cursor at normalized 0..1000 coords (opens hover submenus).", new() { ["x"] = N(), ["y"] = N(), ["duration_ms"] = N() }, "x", "y"),
             Fn("mouse_move", "Move cursor to normalized 0..1000 coords.", new() { ["x"] = N(), ["y"] = N() }, "x", "y"),
-            Fn("mouse_drag", "Drag mouse from (x1,y1) to (x2,y2).", new() { ["x1"] = N(), ["y1"] = N(), ["x2"] = N(), ["y2"] = N(), ["button"] = S() }, "x1", "y1", "x2", "y2"),
+            Fn("mouse_drag", "Drag mouse from (x1,y1) to (x2,y2) with optional hold_before_ms / hold_after_ms.", new() { ["x1"] = N(), ["y1"] = N(), ["x2"] = N(), ["y2"] = N(), ["button"] = S(), ["duration_ms"] = N(), ["hold_before_ms"] = N(), ["hold_after_ms"] = N() }, "x1", "y1", "x2", "y2"),
+            Fn("mouse_hold", "Continuously press and HOLD mouse button for duration_ms (100..30000ms), optionally dragging by (drag_offset_x, drag_offset_y) in pixels before releasing. Ideal for voice notes & long-press.", new() { ["x"] = N(), ["y"] = N(), ["button"] = S("left|right|middle"), ["duration_ms"] = N(), ["drag_offset_x"] = N(), ["drag_offset_y"] = N(), ["release"] = B() }),
+            Fn("locate_and_hold", "Find a UI element by description via vision and press-and-HOLD it for duration_ms (e.g. Telegram/WhatsApp voice record button; drag_offset_y=-90 locks recording hands-free).", new() { ["target_description"] = S(), ["duration_ms"] = N(), ["button"] = S("left|right"), ["drag_offset_x"] = N(), ["drag_offset_y"] = N(), ["release"] = B() }, "target_description"),
+            Fn("key_hold", "Continuously press and HOLD a keyboard key or shortcut for duration_ms (80..30000ms) e.g. push-to-talk, space, arrow keys.", new() { ["key"] = S(), ["duration_ms"] = N() }, "key"),
+            Fn("uia_inspect", "Fast (<50ms) Windows UI Automation tree inspection of clickable/editable controls in the active external app with normalized coords.", new() { ["max_items"] = N() }),
+            Fn("uia_click", "Exact Windows UI Automation click/right-click/double-click/hold by visible control name without Vision latency.", new() { ["name"] = S(), ["button"] = S("left|right"), ["clicks"] = N(), ["hold_ms"] = N() }, "name"),
+            Fn("inspect_camera", "Capture a live webcam frame via ffmpeg DirectShow and answer questions about objects/people/scenes in front of the camera.", new() { ["question"] = S() }),
+            Fn("generate_image", "Generate an image with Gemini or OpenAI ChatGPT (gpt-image-1) and save it to Videos/Paries/generated.", new() { ["prompt"] = S(), ["provider"] = S("auto|gemini|openai"), ["dest_path"] = S() }, "prompt"),
+            Fn("generate_video", "Request video generation from prompt via Gemini Omni/Veo.", new() { ["prompt"] = S() }, "prompt"),
+            Fn("analyze_media", "Analyze a local image, video, audio, PDF, or code/text file with Gemini or ChatGPT.", new() { ["file_path"] = S(), ["prompt"] = S(), ["provider"] = S("auto|gemini|openai") }, "file_path"),
+            Fn("ask_chatgpt", "Ask OpenAI ChatGPT (gpt-4o-mini / gpt-4o) directly using the saved OpenAI API key.", new() { ["prompt"] = S(), ["model"] = S() }, "prompt"),
             Fn("mouse_scroll", "Scroll mouse wheel (negative=down).", new() { ["delta_y"] = N(), ["delta_x"] = N(), ["x"] = N(), ["y"] = N() }, "delta_y"),
             Fn("wait_ms", "Wait briefly (20..5000ms) for a popup/menu/app to open.", new() { ["ms"] = N() }, "ms"),
             Fn("type_text", "Type Unicode Persian/English text into focused app.", new() { ["text"] = S(), ["press_enter"] = B(), ["use_clipboard"] = B() }, "text"),
