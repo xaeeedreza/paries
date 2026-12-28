@@ -159,7 +159,11 @@ final class GeminiMacLiveClient: ObservableObject {
                 switch result {
                 case .success(.string(let text)):
                     self.handle(text); self.receiveLoop(sock)
-                case .success: self.receiveLoop(sock)
+                case .success(.data(let raw)):
+                    if let text = String(data: raw, encoding: .utf8) { self.handle(text) }
+                    self.receiveLoop(sock)
+                case .success:
+                    self.receiveLoop(sock)
                 case .failure(let err):
                     self.watchdogTask?.cancel()
                     self.connected = false; self.setupCompleted = false; self.ws = nil

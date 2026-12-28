@@ -54,7 +54,14 @@ function jsonResp(obj, status = 200) {
   });
 }
 
-async function pipeWebSockets(clientWs, upstreamWs) {
+function safeCloseWs(ws, code, reason) {
+  const valid = code === 1000 || (typeof code === "number" && code >= 3000 && code <= 4999);
+  try {
+    ws.close(valid ? code : 1000, typeof reason === "string" ? reason.slice(0, 120) : "");
+  } catch {}
+}
+
+async function pipeWebSockets(clientWs, upstreamWs, tag = "ws") {
   clientWs.accept();
   upstreamWs.accept();
 
@@ -65,17 +72,15 @@ async function pipeWebSockets(clientWs, upstreamWs) {
     try { clientWs.send(ev.data); } catch {}
   });
   clientWs.addEventListener("close", (ev) => {
-    try { upstreamWs.close(ev.code || 1000, ev.reason || ""); } catch {}
+    console.log(JSON.stringify({ event: "ws_client_close", tag, code: ev.code, reason: ev.reason || "" }));
+    safeCloseWs(upstreamWs, ev.code, ev.reason);
   });
   upstreamWs.addEventListener("close", (ev) => {
-    try { clientWs.close(ev.code || 1000, ev.reason || ""); } catch {}
+    console.log(JSON.stringify({ event: "ws_upstream_close", tag, code: ev.code, reason: ev.reason || "" }));
+    safeCloseWs(clientWs, ev.code, ev.reason);
   });
-  clientWs.addEventListener("error", () => {
-    try { upstreamWs.close(1011, "client_error"); } catch {}
-  });
-  upstreamWs.addEventListener("error", () => {
-    try { clientWs.close(1011, "upstream_error"); } catch {}
-  });
+  clientWs.addEventListener("error", () => safeCloseWs(upstreamWs, 1011, "client_error"));
+  upstreamWs.addEventListener("error", () => safeCloseWs(clientWs, 1011, "upstream_error"));
 }
 
 async function handleGeminiWs(env) {
@@ -92,7 +97,7 @@ async function handleGeminiWs(env) {
       if (resp.status === 101 && resp.webSocket) {
         const pair = new WebSocketPair();
         const [client, server] = Object.values(pair);
-        pipeWebSockets(server, resp.webSocket);
+        pipeWebSockets(server, resp.webSocket, `gemini_slot_${i + 1}`);
         return new Response(null, { status: 101, webSocket: client });
       }
       lastStatus = resp.status;
@@ -121,7 +126,7 @@ async function handleOpenAiWs(url, env) {
     if (resp.status === 101 && resp.webSocket) {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
-      pipeWebSockets(server, resp.webSocket);
+      pipeWebSockets(server, resp.webSocket, "openai");
       return new Response(null, { status: 101, webSocket: client });
     }
     const errText = await resp.text().catch(() => "");
@@ -202,7 +207,7 @@ export default {
     if (url.pathname === "/health" || url.pathname === "/") {
       return jsonResp({
         ok: true,
-        relay: "paries-v4.2",
+        relay: "paries-v4.3",
         geminiKeyCount: geminiKeys(env).length,
         openaiConfigured: !!(env.OPENAI_API_KEY && env.OPENAI_API_KEY.trim().length > 10),
         authRequired: true,

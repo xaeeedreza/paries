@@ -322,7 +322,7 @@ private fun PariesScreen(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    "پریس · v4.1",
+                    "پریس · v${BuildConfig.VERSION_NAME}",
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.5.sp,
@@ -795,22 +795,26 @@ private fun PariesScreen(
                         SwitchRow("استفاده از Cloudflare Relay (دور زدن تحریم)", useRelay) {
                             useRelay = it; vault.useRelay = it
                         }
-                        OutlinedTextField(
-                            value = relayUrl,
-                            onValueChange = { relayUrl = it; relayMsg = null },
-                            singleLine = true,
-                            placeholder = { Text("https://paries-relay.YOUR.workers.dev", color = Color(0x88CCE6FF)) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            OutlinedTextField(
+                                value = relayUrl,
+                                onValueChange = { relayUrl = it; relayMsg = null },
+                                singleLine = true,
+                                placeholder = { Text("https://paries-relay.YOUR.workers.dev", color = Color(0x88CCE6FF)) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                         Spacer(Modifier.height(6.dp))
-                        OutlinedTextField(
-                            value = relayToken,
-                            onValueChange = { relayToken = it; relayMsg = null },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            placeholder = { Text("RELAY_TOKEN", color = Color(0x88CCE6FF)) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            OutlinedTextField(
+                                value = relayToken,
+                                onValueChange = { relayToken = it; relayMsg = null },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                placeholder = { Text("RELAY_TOKEN", color = Color(0x88CCE6FF)) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                         Spacer(Modifier.height(6.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             Button(
@@ -909,14 +913,16 @@ private fun PariesScreen(
 
                     GlassCard("🩺 گزارش زنده اتصال و عیب‌یابی") {
                         val logText = if (diagLog.isEmpty()) "هنوز لاگی ثبت نشده — روی «تست اتصال» یا «شروع تماس» بزنید." else diagLog.takeLast(12).joinToString("\n")
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color(0xFF041326))
-                                .padding(8.dp)
-                        ) {
-                            Text(logText, color = Color(0xFF93E5FF), fontSize = 10.sp, fontFamily = FontFamily.Monospace, lineHeight = 14.sp)
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF041326))
+                                    .padding(8.dp)
+                            ) {
+                                Text(logText, color = Color(0xFF93E5FF), fontSize = 10.sp, fontFamily = FontFamily.Monospace, lineHeight = 14.sp)
+                            }
                         }
                         Spacer(Modifier.height(6.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {

@@ -142,6 +142,17 @@
       "negative_rule": "stale resumption retries, sequential dead-model waits, unguarded Edit mode, window-trapped mobile UX",
       "verification_gate": "sovereign_offline_optimizer selftest + benchmark + AST + gate",
       "recorded_at": "2026-12-28T11:54:59+00:00"
+    },
+    {
+      "lesson_id": "ws_binary_frame_parity_all_platforms",
+      "signal": "pivot",
+      "operators": "F32+F31",
+      "trigger_example": "Android+macOS+iOS WS opened HTTP 101 (843ms via Relay, 5770ms direct) then timed out 15s because Gemini BidiGenerateContent delivers setupComplete as a binary WebSocket frame (isBinary=true, len=26) while OkHttp onMessage(text) and Swift URLSessionWebSocketTask(.string) dropped binary frames since v4.0.0 commit 17338e4.",
+      "invariant_class": "antipodal_q5_inversion",
+      "positive_rule": "Always handle BOTH text and binary WebSocket frames (OkHttp ByteString + Swift .data + .NET ReceiveAsync) and validate both /health and token auth in Relay tests; sanitize close codes (1000 or 3000..4999) in Cloudflare Worker pipes.",
+      "negative_rule": "Never assume JSON WebSocket APIs emit opcode 0x1 text frames only; never test Relay /health without testing RELAY_TOKEN auth.",
+      "verification_gate": "next-vertex + layer-faithful probe",
+      "recorded_at": "2026-12-28T18:21:33+00:00"
     }
   ],
   "module_upgrades": {

@@ -179,7 +179,60 @@ public sealed class LinuxAiBridge
         try
         {
             await _ws.ConnectAsync(new Uri(uri), CancellationToken.None);
-            onLog($"WS connected ({(useRelay ? "Cloudflare Relay" : "Direct")})");
+            onLog($"WS open ({(useRelay ? "Cloudflare Relay" : "Direct")}), sending setup...");
+            var setupPayload = v.VoiceEngine == "openai"
+                ? new JsonObject
+                {
+                    ["type"] = "session.update",
+                    ["session"] = new JsonObject
+                    {
+                        ["type"] = "realtime",
+                        ["instructions"] = "You are Paries (پریس), a fast friendly Linux voice assistant. Mirror Persian/English.",
+                        ["output_modalities"] = new JsonArray("text")
+                    }
+                }.ToJsonString()
+                : new JsonObject
+                {
+                    ["setup"] = new JsonObject
+                    {
+                        ["model"] = "models/gemini-4-live",
+                        ["generationConfig"] = new JsonObject
+                        {
+                            ["responseModalities"] = new JsonArray("AUDIO"),
+                            ["speechConfig"] = new JsonObject { ["voiceConfig"] = new JsonObject { ["prebuiltVoiceConfig"] = new JsonObject { ["voiceName"] = "Puck" } } }
+                        },
+                        ["inputAudioTranscription"] = new JsonObject(),
+                        ["outputAudioTranscription"] = new JsonObject()
+                    }
+                }.ToJsonString();
+            await _ws.SendAsync(Encoding.UTF8.GetBytes(setupPayload), WebSocketMessageType.Text, true, CancellationToken.None);
+
+            // ReceiveLoop reads both Text AND Binary frames (Gemini Live sends setupComplete as Binary).
+            var sock = _ws;
+            _ = Task.Run(async () =>
+            {
+                var buf = new byte[64 * 1024];
+                using var ms = new MemoryStream();
+                try
+                {
+                    while (sock.State == WebSocketState.Open)
+                    {
+                        ms.SetLength(0);
+                        WebSocketReceiveResult r;
+                        do
+                        {
+                            r = await sock.ReceiveAsync(buf, CancellationToken.None);
+                            if (r.MessageType == WebSocketMessageType.Close) { onLog($"WS closed {r.CloseStatus}"); return; }
+                            ms.Write(buf, 0, r.Count);
+                        } while (!r.EndOfMessage);
+                        var txt = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+                        if (txt.Contains("setupComplete")) onLog("setupComplete OK ✓");
+                        else if (txt.Contains("session.updated")) onLog("OpenAI session.updated OK ✓");
+                        else if (txt.Contains("\"error\"")) onLog($"SERVER ERR: {txt[..Math.Min(180, txt.Length)]}");
+                    }
+                }
+                catch (Exception ex) { onLog($"WS recv ended: {ex.Message}"); }
+            });
             return (true, "متصل ✓");
         }
         catch (Exception ex)

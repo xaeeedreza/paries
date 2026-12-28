@@ -177,8 +177,13 @@ final class GeminiIOSLiveClient: ObservableObject {
             Task { @MainActor in
                 guard let self = self else { return }
                 switch res {
-                case .success(.string(let text)): self.handle(text); self.receiveLoop(sock)
-                case .success: self.receiveLoop(sock)
+                case .success(.string(let text)):
+                    self.handle(text); self.receiveLoop(sock)
+                case .success(.data(let raw)):
+                    if let text = String(data: raw, encoding: .utf8) { self.handle(text) }
+                    self.receiveLoop(sock)
+                case .success:
+                    self.receiveLoop(sock)
                 case .failure(let err):
                     self.watchdogTask?.cancel()
                     self.connected = false; self.setupCompleted = false; self.ws = nil
@@ -277,7 +282,7 @@ struct PariesIOSView: View {
             LinearGradient(colors: [Color(red: 0.04, green: 0.24, blue: 0.52), Color(red: 0.02, green: 0.13, blue: 0.30)], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
             VStack(spacing: 10) {
                 HStack {
-                    Text("پریس · iOS v4.2").font(.headline).foregroundStyle(.white)
+                    Text("پریس · iOS v4.3").font(.headline).foregroundStyle(.white)
                     Spacer()
                     Circle().fill(live.connState == "connected" ? Color.green : live.connState == "connecting" ? Color.orange : live.connState == "error" ? Color.red : Color.gray).frame(width: 8, height: 8)
                     Text(live.statusLabel).font(.caption).foregroundStyle(.cyan).lineLimit(1)

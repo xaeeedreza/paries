@@ -9,6 +9,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -103,6 +104,10 @@ class OpenAiRealtimeClient(
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 handleEvent(text)
+            }
+
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                handleEvent(bytes.utf8())
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {

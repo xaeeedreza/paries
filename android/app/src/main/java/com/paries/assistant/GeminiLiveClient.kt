@@ -9,6 +9,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -167,6 +168,11 @@ class GeminiLiveClient(
                 handleMessage(text)
             }
 
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                // Gemini Live BidiGenerateContent delivers setupComplete and server JSON as BINARY frames!
+                handleMessage(bytes.utf8())
+            }
+
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 mainHandler.removeCallbacks(watchdogRunnable)
                 if (ws === webSocket) ws = null
@@ -285,7 +291,10 @@ class GeminiLiveClient(
     }
 
     private fun handleMessage(raw: String) {
-        val msg = try { JSONObject(raw) } catch (_: Throwable) { return }
+        val msg = try { JSONObject(raw) } catch (_: Throwable) {
+            if (raw.isNotBlank()) PariesRuntimeState.pushDiag("WS non-JSON (${raw.length}b): ${raw.take(120)}")
+            return
+        }
         if (msg.has("setupComplete")) {
             mainHandler.removeCallbacks(watchdogRunnable)
             setupCompleted = true

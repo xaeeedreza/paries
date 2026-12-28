@@ -45,6 +45,7 @@ object MediaAiClient {
             onDone(false, "آدرس Cloudflare Worker باید با https:// شروع شود.")
             return
         }
+        val tok = relayToken.trim()
         Thread {
             val t0 = System.currentTimeMillis()
             try {
@@ -59,8 +60,33 @@ object MediaAiClient {
                     val j = JSONObject(body)
                     val gCount = j.optInt("geminiKeyCount", 0)
                     val oai = j.optBoolean("openaiConfigured", false)
-                    PariesRuntimeState.pushDiag("RELAY HEALTH OK (${ms}ms) geminiKeys=$gCount openai=$oai")
-                    onDone(true, "Relay متصل (${ms}ms) · Gemini: $gCount کلید · OpenAI: ${if (oai) "✓" else "✗"}")
+                    val colo = j.optString("cfColo", "?")
+                    if (tok.isEmpty()) {
+                        PariesRuntimeState.pushDiag("RELAY HEALTH OK (${ms}ms) colo=$colo (توکن وارد نشده)")
+                        onDone(false, "Relay در دسترس (${ms}ms · $colo) اما RELAY_TOKEN خالی است!")
+                        return@Thread
+                    }
+                    val authReq = Request.Builder()
+                        .url("$base/gemini/v1beta/models?pageSize=1")
+                        .addHeader("X-Paries-Token", tok)
+                        .get()
+                        .build()
+                    http.newCall(authReq).execute().use { ar ->
+                        val totalMs = System.currentTimeMillis() - t0
+                        if (ar.code == 401) {
+                            PariesRuntimeState.pushDiag("RELAY AUTH FAIL HTTP 401 (${totalMs}ms)")
+                            onDone(false, "آدرس درست است اما RELAY_TOKEN اشتباه است (HTTP 401)!")
+                            return@Thread
+                        }
+                        if (!ar.isSuccessful) {
+                            PariesRuntimeState.pushDiag("RELAY UPSTREAM HTTP ${ar.code} (${totalMs}ms)")
+                            onDone(false, "Relay متصل ($colo) ولی پاسخ Gemini: HTTP ${ar.code} (${totalMs}ms)")
+                            return@Thread
+                        }
+                        val slot = ar.header("X-Paries-Key-Slot") ?: "1"
+                        PariesRuntimeState.pushDiag("RELAY FULL OK (${totalMs}ms) colo=$colo slot=$slot geminiKeys=$gCount openai=$oai")
+                        onDone(true, "✓ Relay + توکن تأیید شد (${totalMs}ms · $colo · کلید #$slot از $gCount · OpenAI: ${if (oai) "✓" else "✗"})")
+                    }
                 }
             } catch (t: Throwable) {
                 onDone(false, "خطای اتصال به Relay: ${t.message}")
