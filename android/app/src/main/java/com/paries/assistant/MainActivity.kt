@@ -452,15 +452,16 @@ private fun PariesScreen(
                         )
                     }
                     GlassChip(
-                        if (projReady) "✅ ضبط" else "🎬 ضبط",
-                        Modifier.weight(1f)
+                        if (projReady) "✅ دید صفحه" else "👁 دید صفحه",
+                        Modifier.weight(1f),
+                        active = projReady
                     ) {
                         guide = GuideDialog(
-                            title = "راهنمای ضبط صفحه و اسکرین‌شات AI",
+                            title = "راهنمای دید زنده صفحه و ضبط ویدیو",
                             steps = listOf(
                                 "با زدن «ادامه»، پیام سیستم اندروید نمایش داده می‌شود.",
                                 "گزینه «کل صفحه / Entire screen» را انتخاب کنید و روی Start now بزنید.",
-                                "پس از تأیید، دکمه‌های «فیلم»، «PiP» و «عکس+AI» روی دکمه شناور کار می‌کنند."
+                                "پس از تأیید، پریس به‌صورت زنده صفحه گوشی و برنامه‌های پس‌زمینه را می‌بیند (~0.7fps) و دکمه‌های «فیلم»، «PiP» و «عکس+AI» هم فعال می‌شوند."
                             ),
                             buttonText = "ادامه و فعال‌سازی",
                             onConfirm = onRequestProjection

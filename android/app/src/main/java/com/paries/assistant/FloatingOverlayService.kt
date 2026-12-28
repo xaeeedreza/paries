@@ -147,12 +147,37 @@ class FloatingOverlayService : Service() {
     private var expanded = false
     private var nearDismiss = false
 
-    // Screen capture / MP4 recorder
+    // Screen capture / live AI vision stream / MP4 recorder
     private var projection: MediaProjection? = null
+    private var projectionCallback: MediaProjection.Callback? = null
+    private var screenImageReader: ImageReader? = null
+    private var screenVirtualDisplay: VirtualDisplay? = null
+    @Volatile private var screenVisionEnabled = true
+    @Volatile private var lastScreenJpeg: ByteArray? = null
+    @Volatile private var lastScreenSendMs = 0L
     private var mediaRecorder: MediaRecorder? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var recStartMs = 0L
     private var recOutputUri: Uri? = null
+
+    private val screenStreamRunnable = object : Runnable {
+        override fun run() {
+            if (projection != null && screenVirtualDisplay != null && !PariesRuntimeState.recording.value) {
+                grabLatestScreenFrame()?.let { (jpg, bmp) ->
+                    lastScreenJpeg = jpg
+                    val now = System.currentTimeMillis()
+                    if (screenVisionEnabled && live.isConnected && !PariesRuntimeState.cameraActive.value && now - lastScreenSendMs >= 1300L) {
+                        lastScreenSendMs = now
+                        try { live.sendImageJpeg(jpg) } catch (_: Throwable) {}
+                    }
+                    if (PariesRuntimeState.pipVisible.value && !PariesRuntimeState.cameraActive.value) {
+                        pipImage?.setImageBitmap(bmp)
+                    }
+                }
+            }
+            if (projection != null) mainHandler.postDelayed(this, 1400L)
+        }
+    }
 
     private val tickRunnable = object : Runnable {
         override fun run() {
@@ -327,11 +352,30 @@ class FloatingOverlayService : Service() {
                         )
                     }
                     val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                    projection?.stop()
+                    stopScreenStream()
+                    projectionCallback?.let { cb -> try { projection?.unregisterCallback(cb) } catch (_: Throwable) {} }
+                    try { projection?.stop() } catch (_: Throwable) {}
                     projection = mpm.getMediaProjection(code, data)
+                    projection?.let { proj ->
+                        val cb = object : MediaProjection.Callback() {
+                            override fun onStop() {
+                                mainHandler.post {
+                                    stopScreenStream()
+                                    stopScreenRecording()
+                                    projection = null
+                                    PariesRuntimeState.projectionReady.value = false
+                                    PariesRuntimeState.pushDiag("MediaProjection stopped by system")
+                                }
+                            }
+                        }
+                        projectionCallback = cb
+                        proj.registerCallback(cb, mainHandler)
+                        screenVisionEnabled = true
+                        startScreenStream()
+                    }
                     PariesRuntimeState.projectionReady.value = (projection != null)
-                    PariesRuntimeState.pushDiag("MediaProjection granted=${projection != null}")
-                    Toast.makeText(this, "دسترسی تصویربرداری/فیلمبرداری پریس فعال شد ✓", Toast.LENGTH_SHORT).show()
+                    PariesRuntimeState.pushDiag("MediaProjection granted=${projection != null} liveStream=ON")
+                    Toast.makeText(this, "دید زنده صفحه فعال شد — پریس الان پس‌زمینه و برنامه‌ها را می‌بیند ✓", Toast.LENGTH_LONG).show()
                 }
             }
             ACTION_REFRESH_UI -> {
@@ -448,7 +492,7 @@ class FloatingOverlayService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.paries_avatar)
-            .setContentTitle("Paries · پریس v4.1")
+            .setContentTitle("Paries · پریس v4.3.1")
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(openIntent)
@@ -654,11 +698,26 @@ class FloatingOverlayService : Service() {
             else startScreenRecording()
         }
         addBtn("📺 PiP") { toggleMiniPip() }
+        addBtn("👁 صفحه") {
+            if (projection == null) {
+                Toast.makeText(this, "ابتدا داخل برنامه روی «👁 دید صفحه» بزنید", Toast.LENGTH_LONG).show()
+                startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            } else {
+                screenVisionEnabled = !screenVisionEnabled
+                Toast.makeText(this, if (screenVisionEnabled) "دید زنده صفحه روشن شد ✓" else "دید زنده صفحه متوقف شد", Toast.LENGTH_SHORT).show()
+            }
+        }
         addBtn("📸 عکس+AI") {
-            captureSingleFrame()?.let { jpg ->
-                live.sendImageJpeg(jpg)
-                live.sendText("این صفحه الان را ببین و کمک کن.")
-            } ?: Toast.makeText(this, "ابتدا از برنامه اصلی اجازه ضبط صفحه بدهید", Toast.LENGTH_SHORT).show()
+            val jpg = lastScreenJpeg ?: grabLatestScreenFrame()?.first
+            if (jpg != null) {
+                lastScreenJpeg = jpg
+                Thread {
+                    live.sendImageJpeg(jpg)
+                    live.sendText("این صفحه الان را ببین و کمک کن.")
+                }.start()
+            } else {
+                Toast.makeText(this, "ابتدا داخل برنامه روی «👁 دید صفحه» بزنید", Toast.LENGTH_SHORT).show()
+            }
         }
         addBtn("💬 توضیح") {
             vault.explainMode = !vault.explainMode
@@ -796,50 +855,80 @@ class FloatingOverlayService : Service() {
                 Toast.makeText(this, "برای نمایش زنده صفحه یا دوربین، از برنامه اصلی مجوز بدهید", Toast.LENGTH_SHORT).show()
                 return
             }
-            captureSingleFrame()?.let { jpg ->
+            (lastScreenJpeg ?: grabLatestScreenFrame()?.first)?.let { jpg ->
                 val bmp = android.graphics.BitmapFactory.decodeByteArray(jpg, 0, jpg.size)
                 pipImage?.setImageBitmap(bmp)
             }
         }
     }
 
-    private fun captureSingleFrame(): ByteArray? {
-        val proj = projection ?: return null
-        val dm = DisplayMetrics()
-        @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(dm)
-        val w = (dm.widthPixels / 2).coerceAtLeast(360)
-        val h = (dm.heightPixels / 2).coerceAtLeast(640)
-        val ir = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
-        val vd = proj.createVirtualDisplay("PariesSnap", w, h, dm.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, ir.surface, null, mainHandler)
-        Thread.sleep(150)
-        val img = ir.acquireLatestImage()
-        var out: ByteArray? = null
-        if (img != null) {
-            val plane = img.planes[0]
-            val buf = plane.buffer
-            val pixelStride = plane.pixelStride
-            val rowPadding = plane.rowStride - pixelStride * w
-            val bmp = Bitmap.createBitmap(w + rowPadding / pixelStride, h, Bitmap.Config.ARGB_8888)
-            bmp.copyPixelsFromBuffer(buf)
-            val cropped = Bitmap.createBitmap(bmp, 0, 0, w, h)
-            val baos = ByteArrayOutputStream()
-            cropped.compress(Bitmap.CompressFormat.JPEG, 70, baos)
-            out = baos.toByteArray()
-            img.close()
+    private fun startScreenStream() {
+        val proj = projection ?: return
+        stopScreenStream()
+        try {
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(dm)
+            val scale = if (dm.widthPixels > 720) 720.0 / dm.widthPixels else 0.5
+            val w = ((dm.widthPixels * scale).toInt() / 2 * 2).coerceAtLeast(360)
+            val h = ((dm.heightPixels * scale).toInt() / 2 * 2).coerceAtLeast(640)
+            val ir = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+            screenImageReader = ir
+            screenVirtualDisplay = proj.createVirtualDisplay(
+                "PariesLiveScreen", w, h, dm.densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, ir.surface, null, mainHandler
+            )
+            mainHandler.removeCallbacks(screenStreamRunnable)
+            mainHandler.postDelayed(screenStreamRunnable, 500L)
+            PariesRuntimeState.pushDiag("Screen stream started ${w}x${h} (~0.7fps)")
+        } catch (t: Throwable) {
+            PariesRuntimeState.pushDiag("Screen stream ERR: ${t.message}")
         }
-        vd.release()
-        ir.close()
-        return out
+    }
+
+    private fun stopScreenStream() {
+        mainHandler.removeCallbacks(screenStreamRunnable)
+        try { screenVirtualDisplay?.release() } catch (_: Throwable) {}
+        try { screenImageReader?.close() } catch (_: Throwable) {}
+        screenVirtualDisplay = null
+        screenImageReader = null
+    }
+
+    private fun grabLatestScreenFrame(): Pair<ByteArray, Bitmap>? {
+        val ir = screenImageReader ?: return null
+        return try {
+            val img = ir.acquireLatestImage() ?: return null
+            try {
+                val w = img.width
+                val h = img.height
+                val plane = img.planes[0]
+                val buf = plane.buffer
+                val pixelStride = plane.pixelStride
+                val rowPadding = plane.rowStride - pixelStride * w
+                val padded = Bitmap.createBitmap(w + rowPadding / pixelStride, h, Bitmap.Config.ARGB_8888)
+                padded.copyPixelsFromBuffer(buf)
+                val cropped = Bitmap.createBitmap(padded, 0, 0, w, h)
+                if (padded !== cropped) padded.recycle()
+                val baos = ByteArrayOutputStream()
+                cropped.compress(Bitmap.CompressFormat.JPEG, 62, baos)
+                baos.toByteArray() to cropped
+            } finally {
+                img.close()
+            }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun startScreenRecording() {
         val proj = projection
         if (proj == null) {
-            Toast.makeText(this, "ابتدا از صفحه اصلی برنامه دکمه «ضبط صفحه» را بزنید", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "ابتدا از صفحه اصلی برنامه دکمه «👁 دید صفحه» را بزنید", Toast.LENGTH_LONG).show()
             startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
             return
         }
         try {
+            // Pause live screen VirtualDisplay so Android 14/15 allows only one active VirtualDisplay per consent.
+            stopScreenStream()
             val dm = DisplayMetrics()
             @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(dm)
             val w = (dm.widthPixels / 2) * 2
@@ -889,6 +978,7 @@ class FloatingOverlayService : Service() {
             PariesRuntimeState.recording.value = false
             Toast.makeText(this, "ویدیو در Movies/Paries ذخیره شد", Toast.LENGTH_SHORT).show()
         }
+        if (projection != null && screenVirtualDisplay == null) startScreenStream()
     }
 
     private fun executeAndroidTool(name: String, args: JSONObject): JSONObject {
@@ -960,7 +1050,8 @@ class FloatingOverlayService : Service() {
             }
             "ask_chatgpt" -> {
                 val p = args.optString("prompt")
-                if (vault.openAiKey.isBlank()) JSONObject().put("ok", false).put("error", "کلید OpenAI هنوز در تنظیمات ذخیره نشده است.")
+                val hasOai = vault.openAiKey.isNotBlank() || (vault.useRelay && vault.relayUrl.isNotBlank())
+                if (!hasOai) JSONObject().put("ok", false).put("error", "کلید OpenAI یا Cloudflare Relay در تنظیمات ذخیره نشده است.")
                 else {
                     MediaAiClient.analyzeOrChat(vault.apply {}, p, null, null, null) { r ->
                         mainHandler.post { PariesRuntimeState.pushTranscript("model", "🤖 [${r.provider}]\n${r.text}") }
@@ -990,8 +1081,11 @@ class FloatingOverlayService : Service() {
         mainHandler.removeCallbacks(tickRunnable)
         cameraStreamer.stop()
         PariesRuntimeState.cameraActive.value = false
+        stopScreenStream()
         stopScreenRecording()
+        projectionCallback?.let { cb -> try { projection?.unregisterCallback(cb) } catch (_: Throwable) {} }
         try { projection?.stop() } catch (_: Throwable) {}
+        projection = null
         PariesRuntimeState.projectionReady.value = false
         live.disconnect()
         openAiLive.disconnect()
