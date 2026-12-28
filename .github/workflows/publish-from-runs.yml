@@ -1,0 +1,91 @@
+name: Publish Release From Verified Runs
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v4.2.0)"
+        required: true
+        default: "v4.2.0"
+      main_run_id:
+        description: "Run ID containing paries-windows, paries-android, paries-linux"
+        required: true
+      apple_run_id:
+        description: "Run ID containing paries-macos, paries-ios"
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    name: Assemble 5-Platform Release (Cloud-to-Cloud)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows, Android, Linux artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.inputs.main_run_id }}
+        run: |
+          mkdir -p work release_assets
+          gh run download "$RUN_ID" -R "${{ github.repository }}" -n paries-windows -n paries-android -n paries-linux -D work
+
+      - name: Download macOS Universal & iOS IPA artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.inputs.apple_run_id }}
+        run: |
+          gh run download "$RUN_ID" -R "${{ github.repository }}" -n paries-macos -n paries-ios -D work
+
+      - name: Flatten Assets & Compute SHA256SUMS
+        run: |
+          find work -type f -exec cp {} release_assets/ \;
+          (cd release_assets && sha256sum * > SHA256SUMS.txt)
+          ls -lh release_assets/
+          cat release_assets/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.tag }}
+          MAIN_RUN: ${{ github.event.inputs.main_run_id }}
+          APPLE_RUN: ${{ github.event.inputs.apple_run_id }}
+        run: |
+          cat <<'EOF' > RELEASE_NOTES.md
+          # Paries · پریس __TAG__ — 5-Platform Multimodal AI Robot & Cloudflare Relay
+
+          نسخهٔ کامل **۵-پلتفرمی پریس (Paries __TAG__)** شامل پشتیبانی **Windows + Android + Linux (جدید) + macOS (Universal) + iOS**، **Cloudflare Worker Relay** (دور زدن تحریم/فیلترینگ بدون VPN با چرخش خودکار بین ۳ کلید Gemini + پروکسی OpenAI)، **موتور صوتی دوکاناله واقعی (`dual` / `gemini` / `openai`)** و **قفل ضدتکرار پینگ‌امن (`IdempotencyGuard`)**.
+
+          ## دانلود مستقیم (Assets)
+          - **Windows (x64):** `Paries-__TAG__-windows-x64.exe` و `Paries-__TAG__-windows-x64.zip` (همراه با `paries_bridge_autostart.py` v2 — ۴۷ ابزار حرفه‌ای)
+          - **Android (APK):** `Paries-__TAG__-android-universal.apk`
+          - **Linux (x64 tar.gz):** `Paries-__TAG__-linux-x64.tar.gz` *(Avalonia .NET 10 + X11/Wayland + xdotool/grim/ffmpeg)*
+          - **macOS (Universal DMG & ZIP):** `Paries-__TAG__-macos-universal.dmg` و `Paries-__TAG__-macos-universal.zip` *(arm64 + x86_64)*
+          - **iOS (Unsigned IPA):** `Paries-__TAG__-ios-unsigned.ipa` *(نیاز به ساین/سایدلود؛ دکمه شناور سراسری خارج از اپ توسط سندباکس اپل محدود است)*
+          - **Checksums:** `SHA256SUMS.txt`
+
+          ## تغییرات و رفع اشکال‌های کلیدی __TAG__
+          - **اندروید — رفع ریشه‌ای فعال نشدن تماس صوتی:**
+            - رفع کرش `SecurityException` در اندروید ۱۴/۱۵ (`targetSdk 35`) با افزودن `FOREGROUND_SERVICE_SPECIAL_USE` و بررسی زمان‌اجرای مجوز میکروفون قبل از `startForeground`
+            - پشتیبانی واقعی از هر سه حالت **دوکاناله (`dual` با failover خودکار)**، **فقط Gemini (`gemini-4-live`)** و **فقط OpenAI (`gpt-realtime-2.1-mini`)**
+            - مسیردهی کامل تحلیل/تولید تصویر و ویدیو از طریق `VaultStore` و **Cloudflare Relay**
+            - افزودن ابزارهای `dump_ui_nodes`، `long_press_screen`، خواندن/نوشتن کلیپ‌بورد و `IdempotencyGuard`
+          - **Cloudflare Worker Relay (`cloudflare/`):**
+            - آمادهٔ دیپلوی با `worker.js`، `wrangler.toml`، `deploy-cloudflare.ps1` و ورکفلوی `deploy-worker.yml`
+            - چرخش خودکار بین ۳ کلید Gemini و پروکسی REST + WebSocket Realtime برای OpenAI بدون نیاز به VPN (بدون هیچ کلید هاردکدشده در ریپو)
+          - **ویندوز (۴۷ ابزار):** افزودن `OpenAiRealtimeSession`، `IdempotencyGuard`، تنظیمات Relay غیرمستقیم، `mouse_hold` / `locate_and_hold` / `key_hold`، `uia_inspect` / `uia_click`، دوربین زنده و قفل `WS_EX_NOACTIVATE`
+          - **لینوکس (جدید — Avalonia .NET 10):** اجرای بومی `paries-linux` با self-test تأییدشده در CI، ابزارهای X11/Wayland، `IdempotencyGuard` و اتصال زنده به Gemini/OpenAI/Relay
+          - **macOS و iOS:** افزودن `AppleIdempotencyGuard`، پشتیبانی Relay و هم‌ترازی دوکاناله (ساخته‌شده روی `macos-15-intel` بدون تغییر بین `007187b` و `9d432f8`)
+
+          > **منشأ بیلدهای __TAG__:** `Windows`, `Android`, `Linux` از CI Run `__MAIN_RUN__`؛ `macOS Universal` و `iOS IPA` از CI Run `__APPLE_RUN__` (هیچ تغییری در `macos/` یا `ios/` بین این دو کامیت نبود).
+          >
+          > **امنیت:** هیچ کلید API در کد، بیلدها یا ریلیز ذخیره نشده است.
+          EOF
+          sed -i "s/__TAG__/${TAG}/g; s/__MAIN_RUN__/${MAIN_RUN}/g; s/__APPLE_RUN__/${APPLE_RUN}/g" RELEASE_NOTES.md
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" release_assets/* --clobber --repo "${{ github.repository }}"
+            gh release edit "$TAG" --title "Paries · پریس $TAG (Win / Android / Linux / macOS / iOS)" --notes-file RELEASE_NOTES.md --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" release_assets/* --title "Paries · پریس $TAG (Win / Android / Linux / macOS / iOS)" --notes-file RELEASE_NOTES.md --repo "${{ github.repository }}"
+          fi
