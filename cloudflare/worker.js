@@ -88,6 +88,7 @@ async function handleGeminiWs(env) {
     const upstreamUrl = `https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(keys[i])}`;
     try {
       const resp = await fetch(upstreamUrl, { headers: { Upgrade: "websocket" } });
+      console.log(JSON.stringify({ event: "gemini_ws", keySlot: i + 1, status: resp.status }));
       if (resp.status === 101 && resp.webSocket) {
         const pair = new WebSocketPair();
         const [client, server] = Object.values(pair);
@@ -98,6 +99,7 @@ async function handleGeminiWs(env) {
       lastErr = await resp.text().catch(() => "");
     } catch (e) {
       lastErr = String(e && e.message ? e.message : e);
+      console.log(JSON.stringify({ event: "gemini_ws_err", keySlot: i + 1, error: lastErr.slice(0, 120) }));
     }
   }
   return jsonResp({ ok: false, error: `All ${keys.length} Gemini keys failed WS upgrade`, status: lastStatus, detail: lastErr.slice(0, 240) }, lastStatus);
@@ -115,6 +117,7 @@ async function handleOpenAiWs(url, env) {
         Authorization: `Bearer ${key}`,
       },
     });
+    console.log(JSON.stringify({ event: "openai_ws", model, status: resp.status }));
     if (resp.status === 101 && resp.webSocket) {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
@@ -139,6 +142,7 @@ async function handleGeminiRest(req, url, env) {
   const body = req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer();
 
   let lastResp = null;
+  let lastErr = "";
   for (let i = 0; i < keys.length; i++) {
     const target = `https://generativelanguage.googleapis.com${subPath}${qs ? "?" + qs : ""}`;
     const headers = new Headers();
@@ -146,14 +150,23 @@ async function handleGeminiRest(req, url, env) {
     const ct = req.headers.get("Content-Type");
     if (ct) headers.set("Content-Type", ct);
 
-    const resp = await fetch(target, { method: req.method, headers, body });
-    if (resp.ok || (resp.status !== 429 && resp.status !== 403 && resp.status !== 500 && resp.status !== 503)) {
-      const h = new Headers(resp.headers);
-      Object.entries(corsHeaders()).forEach(([k, v]) => h.set(k, v));
-      h.set("X-Paries-Key-Slot", String(i + 1));
-      return new Response(resp.body, { status: resp.status, headers: h });
+    try {
+      const resp = await fetch(target, { method: req.method, headers, body });
+      console.log(JSON.stringify({ event: "gemini_rest", path: subPath, keySlot: i + 1, status: resp.status }));
+      if (resp.ok || (resp.status !== 429 && resp.status !== 403 && resp.status !== 500 && resp.status !== 503)) {
+        const h = new Headers(resp.headers);
+        Object.entries(corsHeaders()).forEach(([k, v]) => h.set(k, v));
+        h.set("X-Paries-Key-Slot", String(i + 1));
+        return new Response(resp.body, { status: resp.status, headers: h });
+      }
+      lastResp = resp;
+    } catch (e) {
+      lastErr = String(e && e.message ? e.message : e);
+      console.log(JSON.stringify({ event: "gemini_rest_err", path: subPath, keySlot: i + 1, error: lastErr.slice(0, 120) }));
     }
-    lastResp = resp;
+  }
+  if (!lastResp) {
+    return jsonResp({ ok: false, error: `All ${keys.length} Gemini keys threw network error`, detail: lastErr.slice(0, 240) }, 502);
   }
   const h = new Headers(lastResp.headers);
   Object.entries(corsHeaders()).forEach(([k, v]) => h.set(k, v));
@@ -175,6 +188,7 @@ async function handleOpenAiRest(req, url, env) {
   if (ct) headers.set("Content-Type", ct);
 
   const resp = await fetch(`https://api.openai.com${subPath}${qs ? "?" + qs : ""}`, { method: req.method, headers, body });
+  console.log(JSON.stringify({ event: "openai_rest", path: subPath, status: resp.status }));
   const h = new Headers(resp.headers);
   Object.entries(corsHeaders()).forEach(([k, v]) => h.set(k, v));
   return new Response(resp.body, { status: resp.status, headers: h });
@@ -192,6 +206,8 @@ export default {
         geminiKeyCount: geminiKeys(env).length,
         openaiConfigured: !!(env.OPENAI_API_KEY && env.OPENAI_API_KEY.trim().length > 10),
         authRequired: true,
+        cfColo: (req.cf && req.cf.colo) || "unknown",
+        cfCountry: (req.cf && req.cf.country) || "unknown",
       });
     }
 
