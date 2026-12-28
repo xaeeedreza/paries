@@ -128,7 +128,7 @@
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="پریس · Paries Live" FontSize="14" FontWeight="ExtraBold" TextTrimming="CharacterEllipsis"/>
-                                    <TextBlock Grid.Column="1" x:Name="LatencyText" Text="v4.1" FontSize="9.8" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" FlowDirection="LeftToRight" FontFamily="Consolas" Margin="6,0,0,0"/>
+                                    <TextBlock Grid.Column="1" x:Name="LatencyText" Text="v4.2" FontSize="9.8" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" FlowDirection="LeftToRight" FontFamily="Consolas" Margin="6,0,0,0"/>
                                 </Grid>
                                 <TextBlock x:Name="HeroSub" Text="دوکاناله · Live + Instant Interim" FontSize="10.5" Foreground="{DynamicResource Muted}" Margin="0,1,0,6"/>
 
@@ -393,6 +393,33 @@
                                     <Button Style="{StaticResource PillBtn}" Content="ChatGPT" Margin="2,0" Tag="openai" Click="Provider_Click"/>
                                 </UniformGrid>
                                 <TextBlock x:Name="ProviderStatusText" Text="موتور فعال: خودکار" FontSize="9.5" Foreground="{DynamicResource Accent}" Margin="2,4,0,0"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource GlassCard}">
+                            <StackPanel>
+                                <TextBlock Text="🌐 موتور تماس صوتی (دوکاناله واقعی)" FontSize="10.8" FontWeight="Bold" Margin="0,0,0,4"/>
+                                <UniformGrid Columns="3">
+                                    <Button Style="{StaticResource PillBtn}" Content="دوکاناله" Margin="2,0" Tag="dual" Click="VoiceEngine_Click"/>
+                                    <Button Style="{StaticResource PillBtn}" Content="فقط Gemini" Margin="2,0" Tag="gemini" Click="VoiceEngine_Click"/>
+                                    <Button Style="{StaticResource PillBtn}" Content="فقط OpenAI" Margin="2,0" Tag="openai" Click="VoiceEngine_Click"/>
+                                </UniformGrid>
+                                <TextBlock x:Name="VoiceEngineStatusText" Text="تماس صوتی: دوکاناله خودکار" FontSize="9.5" Foreground="{DynamicResource Accent}" Margin="2,4,0,0"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource GlassCard}">
+                            <StackPanel>
+                                <TextBlock Text="☁️ اتصال غیرمستقیم Cloudflare Relay (بدون VPN)" FontSize="10.8" FontWeight="Bold"/>
+                                <TextBlock Text="آدرس Worker کلودفلر خود (مثل https://paries-relay.xxx.workers.dev) و RELAY_TOKEN را وارد کنید." FontSize="9.3" Foreground="{DynamicResource Muted}" Margin="0,1,0,4" TextWrapping="Wrap"/>
+                                <CheckBox x:Name="UseRelayCheck" Content="فعال‌سازی Cloudflare Relay (دور زدن تحریم)" Foreground="{DynamicResource Fg}" Margin="0,0,0,4" Click="RelayCheck_Click"/>
+                                <TextBox x:Name="RelayUrlBox" Style="{StaticResource DarkBox}" FlowDirection="LeftToRight" Margin="0,0,0,4"/>
+                                <PasswordBox x:Name="RelayTokenBox" Style="{StaticResource DarkPass}" Margin="0,0,0,4"/>
+                                <UniformGrid Columns="2">
+                                    <Button Style="{StaticResource PrimaryBtn}" Content="ذخیره و تست Relay" Margin="2,0" Click="SaveRelay_Click"/>
+                                    <Button Style="{StaticResource PillBtn}" Content="تست سلامت" Margin="2,0" Click="TestRelay_Click"/>
+                                </UniformGrid>
+                                <TextBlock x:Name="RelayStatusText" Text="وضعیت: مستقیم" FontSize="9.5" Foreground="{DynamicResource Muted}" Margin="2,4,0,0" TextWrapping="Wrap"/>
                             </StackPanel>
                         </Border>
 

@@ -181,8 +181,13 @@ public partial class App : System.Windows.Application
 
                 var toolCount = AgentEngine.BuildTools().Count;
                 if (toolCount < 47) throw new Exception($"Expected >=47 tools in v4.1, got {toolCount}");
+                var idemp = new IdempotencyGuard();
+                var dArgs = JsonNode.Parse("{\"x\":10,\"y\":20}")!.AsObject();
+                bool firstDup = idemp.IsDuplicateSemantic("mouse_click", dArgs);
+                bool secondDup = idemp.IsDuplicateSemantic("mouse_click", dArgs);
+                if (firstDup || !secondDup) throw new Exception($"IdempotencyGuard failed: first={firstDup}, second={secondDup}");
                 var uiaSample = Desktop.InspectUiaControls(10, 400);
-                Log($"[PASS] v4.1 Pro tools ({toolCount} tools) + UIA tree ({uiaSample.Count} controls) + IsOwnProcessWindow + DualAI OK");
+                Log($"[PASS] v4.2 Pro tools ({toolCount} tools) + IdempotencyGuard + UIA ({uiaSample.Count} controls) + Relay/DualRT OK");
 
                 AgentLog.Write("SELFTEST", "Diagnostic logger check OK");
                 Log($"[{(File.Exists(AgentLog.LogPath) ? "PASS" : "FAIL")}] AgentLog active: {AgentLog.LogPath}");

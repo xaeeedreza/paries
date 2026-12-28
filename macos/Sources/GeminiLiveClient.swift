@@ -11,6 +11,9 @@ final class GeminiMacLiveClient: ObservableObject {
     @Published var diagLog: [String] = []
     @Published var selectedVoice: String = UserDefaults.standard.string(forKey: "paries_voice") ?? "Puck"
     @Published var aiProvider: String = UserDefaults.standard.string(forKey: "paries_provider") ?? "auto"
+    @Published var voiceEngine: String = UserDefaults.standard.string(forKey: "paries_voice_engine") ?? "dual"
+    @Published var useRelay: Bool = UserDefaults.standard.bool(forKey: "paries_use_relay")
+    @Published var relayUrl: String = UserDefaults.standard.string(forKey: "paries_relay_url") ?? ""
     @Published var explainMode: Bool = UserDefaults.standard.object(forKey: "paries_explain") as? Bool ?? true
     @Published var messages: [(String, String)] = []
     @Published var recording = false
@@ -19,6 +22,7 @@ final class GeminiMacLiveClient: ObservableObject {
     private var ws: URLSessionWebSocketTask?
     private let audio = MacAudioEngine()
     private let camera = MacCameraStreamer()
+    private let idempotency = AppleIdempotencyGuard()
     private var pendingTexts: [String] = []
     private var setupCompleted = false
     private var userDisconnected = false
@@ -48,9 +52,11 @@ final class GeminiMacLiveClient: ObservableObject {
     }
 
     func connect(isReconnect: Bool = false) {
+        let relay = relayUrl.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let relayOn = useRelay && !relay.isEmpty
         let key = KeychainVault.load().trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else {
-            lastError = "کلید Gemini وارد نشده (AIza... یا AQ....)"
+        guard relayOn || !key.isEmpty else {
+            lastError = "کلید Gemini وارد نشده (یا Cloudflare Relay را فعال کنید)."
             connState = "error"; statusLabel = "کلید API وارد نشده"; return
         }
         if ws != nil && !isReconnect { return }
@@ -58,11 +64,19 @@ final class GeminiMacLiveClient: ObservableObject {
         ws?.cancel(with: .normalClosure, reason: nil)
         ws = nil; setupCompleted = false; userDisconnected = false; lastError = ""
         connState = "connecting"
-        statusLabel = isReconnect ? "در حال اتصال مجدد..." : "در حال اتصال..."
-        logDiag("WS connect start voice=\(selectedVoice) keyLen=\(key.count)")
+        statusLabel = relayOn ? "در حال اتصال Gemini (Relay)..." : (isReconnect ? "در حال اتصال مجدد..." : "در حال اتصال...")
+        logDiag("WS connect start relay=\(relayOn) engine=\(voiceEngine) voice=\(selectedVoice)")
 
-        guard let enc = key.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let url = URL(string: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=\(enc)") else { return }
+        let urlStr: String
+        if relayOn {
+            let wsBase = relay.replacingOccurrences(of: "https://", with: "wss://").replacingOccurrences(of: "http://", with: "ws://")
+            let tok = KeychainVault.loadRelayToken().addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+            urlStr = "\(wsBase)/ws/\(voiceEngine == "openai" ? "openai?model=gpt-realtime-2.1-mini&token=" : "gemini?token=")\(tok)"
+        } else {
+            let enc = key.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? key
+            urlStr = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=\(enc)"
+        }
+        guard let url = URL(string: urlStr) else { return }
         let sock = URLSession.shared.webSocketTask(with: url)
         ws = sock; sock.resume()
         sendJSON(buildSetup(isReconnect: isReconnect))
@@ -192,7 +206,15 @@ final class GeminiMacLiveClient: ObservableObject {
                 let id = c["id"] as? String ?? ""
                 let name = c["name"] as? String ?? ""
                 let args = c["args"] as? [String: Any] ?? [:]
-                let res = runTool(name, args)
+                let res: [String: Any]
+                if let cached = idempotency.checkCallId(id) {
+                    res = cached
+                } else if idempotency.isDuplicate(tool: name, args: args) {
+                    res = ["ok": true, "deduped": true]
+                } else {
+                    res = runTool(name, args)
+                    idempotency.record(id, res)
+                }
                 var fr: [String: Any] = ["id": id, "name": name, "response": res]
                 if !explainMode { fr["scheduling"] = "SILENT" }
                 sendJSON(["toolResponse": ["functionResponses": [fr]]])

@@ -204,22 +204,29 @@ public static class MediaAiService
 
     private static async Task<MediaResult> GenImageOpenAiAsync(string key, string prompt, string outPath, CancellationToken ct)
     {
-        var body = new JsonObject { ["model"] = "gpt-image-1", ["prompt"] = prompt, ["size"] = "1024x1024" };
-        using var req = new HttpRequestMessage(HttpMethod.Post, "https://api.openai.com/v1/images/generations")
+        string lastErr = "";
+        foreach (var model in new[] { "gpt-image-2.5-flare", "gpt-image-2", "gpt-image-1" })
         {
-            Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json")
-        };
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-        using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
-        var raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        if (!resp.IsSuccessStatusCode)
-            return new MediaResult(false, "", "ChatGPT", Error: $"OpenAI Image HTTP {(int)resp.StatusCode}: {(raw.Length > 220 ? raw[..220] : raw)}");
-        var b64 = JsonNode.Parse(raw)?["data"]?[0]?["b64_json"]?.GetValue<string>();
-        if (string.IsNullOrEmpty(b64))
-            return new MediaResult(false, "", "ChatGPT", Error: "پاسخ تصویر بدون داده خام بود.");
-        Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
-        await File.WriteAllBytesAsync(outPath, Convert.FromBase64String(b64), ct).ConfigureAwait(false);
-        return new MediaResult(true, $"تصویر با ChatGPT ساخته و ذخیره شد: {outPath}", "ChatGPT · gpt-image-1", outPath);
+            var body = new JsonObject { ["model"] = model, ["prompt"] = prompt, ["size"] = "1024x1024" };
+            using var req = new HttpRequestMessage(HttpMethod.Post, "https://api.openai.com/v1/images/generations")
+            {
+                Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json")
+            };
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+            try
+            {
+                using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
+                var raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode) { lastErr = $"OpenAI Image HTTP {(int)resp.StatusCode} ({model}): {(raw.Length > 180 ? raw[..180] : raw)}"; continue; }
+                var b64 = JsonNode.Parse(raw)?["data"]?[0]?["b64_json"]?.GetValue<string>();
+                if (string.IsNullOrEmpty(b64)) { lastErr = "پاسخ تصویر بدون داده خام بود."; continue; }
+                Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
+                await File.WriteAllBytesAsync(outPath, Convert.FromBase64String(b64), ct).ConfigureAwait(false);
+                return new MediaResult(true, $"تصویر با ChatGPT ({model}) ساخته و ذخیره شد: {outPath}", $"ChatGPT · {model}", outPath);
+            }
+            catch (Exception ex) { lastErr = $"{model}: {ex.Message}"; }
+        }
+        return new MediaResult(false, "", "ChatGPT", Error: lastErr);
     }
 
     public static async Task<MediaResult> GenerateVideoAsync(string prompt, CancellationToken ct = default)

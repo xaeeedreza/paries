@@ -127,9 +127,13 @@ class FloatingOverlayService : Service() {
     private lateinit var wm: WindowManager
     private lateinit var vault: VaultStore
     private lateinit var audio: AudioEngine
+    private val idempotency = IdempotencyGuard()
     private lateinit var live: GeminiLiveClient
+    private lateinit var openAiLive: OpenAiRealtimeClient
     private lateinit var cameraStreamer: LiveCameraStreamer
     private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile private var activeVoiceBackend = "gemini" // gemini | openai
+    @Volatile private var triedFailover = false
 
     private var orbRoot: View? = null
     private var orbParams: WindowManager.LayoutParams? = null
@@ -172,27 +176,72 @@ class FloatingOverlayService : Service() {
         PariesRuntimeState.serviceRunning.value = true
 
         audio = AudioEngine(
-            onMicChunk = { pcm -> live.sendAudioPcm16k(pcm) },
+            onMicChunk = { pcm ->
+                if (activeVoiceBackend == "openai") openAiLive.sendAudioPcm16k(pcm)
+                else live.sendAudioPcm16k(pcm)
+            },
             onLevel = { }
         )
         audio.speakerMuted = vault.speakerMuted
 
+        val statusCb: (String, String) -> Unit = { mode, label ->
+            mainHandler.post {
+                PariesRuntimeState.connState.value = mode
+                PariesRuntimeState.statusLabel.value = label
+                PariesRuntimeState.connected.value = (mode == "connected")
+                statusText?.text = label
+                updateNotification(label)
+            }
+        }
+        val transcriptCb: (String, String) -> Unit = { role, text ->
+            mainHandler.post { PariesRuntimeState.pushTranscript(role, text) }
+        }
+
         live = GeminiLiveClient(
             vault = vault,
             audio = audio,
-            onStatus = { mode, label ->
+            idempotency = idempotency,
+            onStatus = statusCb,
+            onTranscript = transcriptCb,
+            onToolExecute = { name, args -> executeAndroidTool(name, args) },
+            onFatalFailover = { err ->
                 mainHandler.post {
-                    PariesRuntimeState.connState.value = mode
-                    PariesRuntimeState.statusLabel.value = label
-                    PariesRuntimeState.connected.value = (mode == "connected")
-                    statusText?.text = label
-                    updateNotification(label)
+                    val hasOai = vault.openAiKey.isNotBlank() || (vault.useRelay && vault.relayUrl.isNotBlank())
+                    if (vault.voiceEngine == "dual" && !triedFailover && hasOai) {
+                        triedFailover = true
+                        activeVoiceBackend = "openai"
+                        PariesRuntimeState.pushDiag("AUTO-FAILOVER Gemini -> OpenAI Realtime ($err)")
+                        PariesRuntimeState.pushTranscript("sys", "🔄 اتصال Gemini ناموفق بود؛ سوئیچ خودکار به ChatGPT Realtime...")
+                        openAiLive.connect()
+                    } else {
+                        PariesRuntimeState.lastError.value = err
+                    }
                 }
-            },
-            onTranscript = { role, text ->
-                mainHandler.post { PariesRuntimeState.pushTranscript(role, text) }
-            },
-            onToolExecute = { name, args -> executeAndroidTool(name, args) }
+            }
+        )
+
+        openAiLive = OpenAiRealtimeClient(
+            vault = vault,
+            audio = audio,
+            idempotency = idempotency,
+            onStatus = statusCb,
+            onTranscript = transcriptCb,
+            onToolExecute = { name, args -> executeAndroidTool(name, args) },
+            onFatalFailover = { err ->
+                mainHandler.post {
+                    val hasGem = vault.apiKey.isNotBlank() || (vault.useRelay && vault.relayUrl.isNotBlank())
+                    if (vault.voiceEngine == "dual" && !triedFailover && hasGem) {
+                        triedFailover = true
+                        activeVoiceBackend = "gemini"
+                        PariesRuntimeState.pushDiag("AUTO-FAILOVER OpenAI -> Gemini Live ($err)")
+                        PariesRuntimeState.pushTranscript("sys", "🔄 $err — سوئیچ خودکار به Gemini Live...")
+                        live.connect()
+                    } else {
+                        PariesRuntimeState.lastError.value = err
+                        statusCb("error", "خطای اتصال")
+                    }
+                }
+            }
         )
 
         cameraStreamer = LiveCameraStreamer(
@@ -230,14 +279,24 @@ class FloatingOverlayService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_TOGGLE_CALL -> {
-                if (live.isConnected || live.isConnecting) live.disconnect() else live.connect()
+                if (anyConnectedOrConnecting()) {
+                    disconnectAll()
+                } else {
+                    startSelectedVoiceEngine()
+                }
             }
             ACTION_RECONNECT -> {
-                live.reconnectNow()
+                disconnectAll()
+                startSelectedVoiceEngine()
             }
             ACTION_SEND_TEXT -> {
                 val txt = intent.getStringExtra(EXTRA_TEXT) ?: ""
-                if (txt.isNotBlank()) live.sendText(txt)
+                if (txt.isNotBlank()) {
+                    if (activeVoiceBackend == "openai" && (openAiLive.isConnected || openAiLive.isConnecting || vault.voiceEngine == "openai"))
+                        openAiLive.sendText(txt)
+                    else
+                        live.sendText(txt)
+                }
             }
             ACTION_SHOW_ORB -> {
                 vault.floatingOrbEnabled = true
@@ -319,19 +378,49 @@ class FloatingOverlayService : Service() {
             startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
             return
         }
-        if (!live.isConnected && !live.isConnecting) live.connect()
+        if (!anyConnectedOrConnecting()) startSelectedVoiceEngine()
         cameraStreamer.start(PariesRuntimeState.cameraFront.value)
         PariesRuntimeState.cameraActive.value = true
         PariesRuntimeState.pushDiag("Live camera started (front=${PariesRuntimeState.cameraFront.value})")
         Toast.makeText(this, "دوربین زنده پریس روشن شد — درباره هر چیزی جلوی دوربین بپرسید!", Toast.LENGTH_SHORT).show()
     }
 
+    private fun anyConnectedOrConnecting(): Boolean =
+        live.isConnected || live.isConnecting || openAiLive.isConnected || openAiLive.isConnecting
+
+    private fun disconnectAll() {
+        live.disconnect()
+        openAiLive.disconnect()
+    }
+
+    private fun startSelectedVoiceEngine() {
+        triedFailover = false
+        val useOpenAi = vault.voiceEngine == "openai" ||
+            (vault.voiceEngine == "dual" && vault.apiKey.isBlank() && !(vault.useRelay && vault.relayUrl.isNotBlank()) && vault.openAiKey.isNotBlank())
+        activeVoiceBackend = if (useOpenAi) "openai" else "gemini"
+        PariesRuntimeState.pushDiag("Voice start engine=${vault.voiceEngine} -> active=$activeVoiceBackend relay=${vault.useRelay}")
+        if (useOpenAi) openAiLive.connect() else live.connect()
+    }
+
     private fun startForegroundCompat(text: String) {
         val n = buildNotification(text)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-        } else {
-            startForeground(NOTIF_ID, n)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                val type = if (hasMic) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                else ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                startForeground(NOTIF_ID, n, type)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            } else {
+                startForeground(NOTIF_ID, n)
+            }
+        } catch (se: SecurityException) {
+            // Android 14/15 fallback: never crash the overlay service if mic permission dialog is still pending!
+            PariesRuntimeState.pushDiag("FGS fallback SPECIAL_USE (${se.message})")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                try { startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) } catch (_: Throwable) {}
+            }
         }
     }
 
@@ -363,7 +452,7 @@ class FloatingOverlayService : Service() {
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(openIntent)
-            .addAction(0, if (live.isConnected) "قطع تماس" else "تماس", callIntent)
+            .addAction(0, if (anyConnectedOrConnecting()) "قطع تماس" else "تماس", callIntent)
             .addAction(0, "دکمه شناور", orbIntent)
             .addAction(0, "خاموش", stopIntent)
             .build()
@@ -537,7 +626,7 @@ class FloatingOverlayService : Service() {
             return tv
         }
 
-        addBtn("📞 تماس", "#00E5FF") { if (live.isConnected || live.isConnecting) live.disconnect() else live.connect() }
+        addBtn("📞 تماس", "#00E5FF") { if (anyConnectedOrConnecting()) disconnectAll() else startSelectedVoiceEngine() }
         addBtn("🎙️ میک") {
             audio.micMuted = !audio.micMuted
             Toast.makeText(this, if (audio.micMuted) "میکروفون میوت شد" else "میکروفون فعال شد", Toast.LENGTH_SHORT).show()
@@ -591,7 +680,7 @@ class FloatingOverlayService : Service() {
             audio.flushSpeaker()
             cameraStreamer.stop()
             PariesRuntimeState.cameraActive.value = false
-            live.disconnect()
+            disconnectAll()
             if (PariesRuntimeState.recording.value) stopScreenRecording()
         }
 
@@ -811,6 +900,26 @@ class FloatingOverlayService : Service() {
                 val y = (args.optDouble("y", 500.0) / 1000.0 * dm.heightPixels).toFloat()
                 JSONObject().put("ok", a11y?.tap(x, y) ?: false)
             }
+            "long_press_screen" -> {
+                val x = (args.optDouble("x", 500.0) / 1000.0 * dm.widthPixels).toFloat()
+                val y = (args.optDouble("y", 500.0) / 1000.0 * dm.heightPixels).toFloat()
+                val dur = args.optLong("duration_ms", 1800L)
+                JSONObject().put("ok", a11y?.longPress(x, y, dur) ?: false)
+            }
+            "dump_ui_nodes" -> {
+                val nodes = a11y?.dumpUiNodes() ?: org.json.JSONArray()
+                JSONObject().put("ok", true).put("count", nodes.length()).put("nodes", nodes)
+            }
+            "read_clipboard" -> {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                val t = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+                JSONObject().put("ok", true).put("text", t)
+            }
+            "write_clipboard" -> {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("Paries", args.optString("text")))
+                JSONObject().put("ok", true)
+            }
             "swipe_screen" -> {
                 val ok = a11y?.swipe(
                     (args.optDouble("x1") / 1000.0 * dm.widthPixels).toFloat(),
@@ -885,6 +994,7 @@ class FloatingOverlayService : Service() {
         try { projection?.stop() } catch (_: Throwable) {}
         PariesRuntimeState.projectionReady.value = false
         live.disconnect()
+        openAiLive.disconnect()
         audio.stop()
         removeFloatingOrb()
         PariesRuntimeState.serviceRunning.value = false

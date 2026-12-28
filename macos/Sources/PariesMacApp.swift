@@ -108,6 +108,8 @@ struct PariesMacMainView: View {
     @State private var draft = ""
     @State private var gemKey = KeychainVault.load()
     @State private var oaiKey = KeychainVault.loadOpenAI()
+    @State private var relayToken = KeychainVault.loadRelayToken()
+    @State private var relayMsg = ""
     @State private var gemMsg = ""
     @State private var oaiMsg = ""
     @State private var showKey = false
@@ -120,7 +122,7 @@ struct PariesMacMainView: View {
             LinearGradient(colors: [Color(red: 0.04, green: 0.24, blue: 0.52), Color(red: 0.02, green: 0.13, blue: 0.30)], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
             VStack(spacing: 10) {
                 HStack {
-                    Text("پریس · macOS v4.1").font(.headline).foregroundStyle(.white)
+                    Text("پریس · macOS v4.2").font(.headline).foregroundStyle(.white)
                     Spacer()
                     Circle().fill(live.connState == "connected" ? Color.green : live.connState == "connecting" ? Color.orange : live.connState == "error" ? Color.red : Color.gray).frame(width: 8, height: 8)
                     Text(live.statusLabel).font(.caption).foregroundStyle(.cyan).lineLimit(1)
@@ -205,6 +207,26 @@ struct PariesMacMainView: View {
                                 Picker("موتور:", selection: $live.aiProvider) {
                                     Text("خودکار").tag("auto"); Text("Gemini").tag("gemini"); Text("ChatGPT").tag("openai")
                                 }.pickerStyle(.segmented).onChange(of: live.aiProvider) { _, v in UserDefaults.standard.set(v, forKey: "paries_provider") }
+                            }
+                            Divider()
+                            Group {
+                                Text("☁️ Cloudflare Relay (بدون فیلترشکن)").foregroundStyle(.white).bold()
+                                Toggle("فعال‌سازی Relay", isOn: $live.useRelay).foregroundStyle(.white)
+                                    .onChange(of: live.useRelay) { _, v in UserDefaults.standard.set(v, forKey: "paries_use_relay") }
+                                TextField("https://paries-relay.YOUR.workers.dev", text: $live.relayUrl).textFieldStyle(.roundedBorder)
+                                SecureField("RELAY_TOKEN", text: $relayToken).textFieldStyle(.roundedBorder)
+                                HStack {
+                                    Button("ذخیره و تست Relay") {
+                                        UserDefaults.standard.set(live.relayUrl, forKey: "paries_relay_url")
+                                        KeychainVault.saveRelayToken(relayToken)
+                                        Task {
+                                            guard let u = URL(string: live.relayUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/ ")) + "/health") else { relayMsg = "✗ آدرس نامعتبر"; return }
+                                            if let (_, r) = try? await URLSession.shared.data(from: u), (r as? HTTPURLResponse)?.statusCode == 200 { relayMsg = "✓ Relay متصل" }
+                                            else { relayMsg = "✗ Relay پاسخ نداد" }
+                                        }
+                                    }
+                                    if !relayMsg.isEmpty { Text(relayMsg).font(.caption).foregroundStyle(relayMsg.hasPrefix("✓") ? .green : .red) }
+                                }
                             }
                             Divider()
                             HStack {

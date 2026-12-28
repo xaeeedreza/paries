@@ -1,0 +1,29 @@
+name: Deploy Paries Cloudflare Relay
+
+on:
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Deploy Worker via Wrangler
+        working-directory: cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "Add CLOUDFLARE_API_TOKEN (and RELAY_TOKEN, GEMINI_KEY_1..3, OPENAI_API_KEY) in GitHub Repo Secrets first."
+            exit 1
+          fi
+          npx --yes wrangler deploy
+          [ -n "${{ secrets.RELAY_TOKEN }}" ] && printf "%s" "${{ secrets.RELAY_TOKEN }}" | npx --yes wrangler secret put RELAY_TOKEN
+          [ -n "${{ secrets.GEMINI_KEY_1 }}" ] && printf "%s" "${{ secrets.GEMINI_KEY_1 }}" | npx --yes wrangler secret put GEMINI_KEY_1
+          [ -n "${{ secrets.GEMINI_KEY_2 }}" ] && printf "%s" "${{ secrets.GEMINI_KEY_2 }}" | npx --yes wrangler secret put GEMINI_KEY_2
+          [ -n "${{ secrets.GEMINI_KEY_3 }}" ] && printf "%s" "${{ secrets.GEMINI_KEY_3 }}" | npx --yes wrangler secret put GEMINI_KEY_3
+          [ -n "${{ secrets.OPENAI_API_KEY }}" ] && printf "%s" "${{ secrets.OPENAI_API_KEY }}" | npx --yes wrangler secret put OPENAI_API_KEY

@@ -46,6 +46,22 @@ class VaultStore(context: Context) {
         get() = prefs.getString("ai_provider", "auto") ?: "auto" // auto | gemini | openai
         set(v) { prefs.edit().putString("ai_provider", v).apply() }
 
+    var voiceEngine: String
+        get() = prefs.getString("voice_engine", "dual") ?: "dual" // dual | gemini | openai
+        set(v) { prefs.edit().putString("voice_engine", v).apply() }
+
+    var useRelay: Boolean
+        get() = prefs.getBoolean("use_relay", false)
+        set(v) { prefs.edit().putBoolean("use_relay", v).apply() }
+
+    var relayUrl: String
+        get() = prefs.getString("relay_url", "") ?: ""
+        set(v) { prefs.edit().putString("relay_url", v.trim().trimEnd('/')).apply() }
+
+    var relayToken: String
+        get() = prefs.getString("relay_token", "") ?: ""
+        set(v) { prefs.edit().putString("relay_token", v.trim()).apply() }
+
     var voice: String
         get() = prefs.getString("voice", "Puck") ?: "Puck"
         set(v) { prefs.edit().putString("voice", v).apply() }

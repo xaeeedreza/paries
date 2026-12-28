@@ -784,6 +784,44 @@ public partial class MainWindow : Window
         }
         if (ProviderStatusText != null)
             ProviderStatusText.Text = $"موتور فعال: {(_settings.AiProvider == "openai" ? "ChatGPT (OpenAI)" : _settings.AiProvider == "gemini" ? "Gemini" : "خودکار (Gemini + ChatGPT)")}";
+        if (VoiceEngineStatusText != null)
+            VoiceEngineStatusText.Text = $"تماس صوتی: {(_settings.VoiceEngine == "openai" ? "فقط OpenAI Realtime" : _settings.VoiceEngine == "gemini" ? "فقط Gemini Live" : "دوکاناله خودکار")}";
+        if (UseRelayCheck != null) UseRelayCheck.IsChecked = _settings.UseRelay;
+        if (RelayUrlBox != null && string.IsNullOrEmpty(RelayUrlBox.Text)) RelayUrlBox.Text = _settings.RelayUrl;
+    }
+
+    private void VoiceEngine_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is WpfButton b && b.Tag is string ve)
+        {
+            _settings.VoiceEngine = ve;
+            ConfigStore.SaveSettings(_settings);
+            RefreshKeyStatus();
+        }
+    }
+    private void RelayCheck_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.UseRelay = UseRelayCheck.IsChecked == true;
+        ConfigStore.SaveSettings(_settings);
+        RelayStatusText.Text = _settings.UseRelay ? $"وضعیت: Relay فعال ({_settings.RelayUrl})" : "وضعیت: مستقیم";
+    }
+    private async void SaveRelay_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.RelayUrl = RelayUrlBox.Text.Trim().TrimEnd('/');
+        _settings.UseRelay = UseRelayCheck.IsChecked == true;
+        if (!string.IsNullOrWhiteSpace(RelayTokenBox.Password)) { ConfigStore.SaveRelayToken(RelayTokenBox.Password); RelayTokenBox.Password = ""; }
+        ConfigStore.SaveSettings(_settings);
+        var (ok, msg) = await ConfigStore.TestRelayAsync(_settings.RelayUrl);
+        RelayStatusText.Text = (ok ? "✓ " : "✗ ") + msg;
+        RelayStatusText.Foreground = new SolidColorBrush(ok ? MediaColor.FromRgb(0x22, 0xE5, 0x8B) : MediaColor.FromRgb(0xFF, 0x6B, 0x8A));
+    }
+    private async void TestRelay_Click(object sender, RoutedEventArgs e)
+    {
+        var url = string.IsNullOrWhiteSpace(RelayUrlBox.Text) ? _settings.RelayUrl : RelayUrlBox.Text;
+        RelayStatusText.Text = "در حال تست Relay...";
+        var (ok, msg) = await ConfigStore.TestRelayAsync(url);
+        RelayStatusText.Text = (ok ? "✓ " : "✗ ") + msg;
+        RelayStatusText.Foreground = new SolidColorBrush(ok ? MediaColor.FromRgb(0x22, 0xE5, 0x8B) : MediaColor.FromRgb(0xFF, 0x6B, 0x8A));
     }
     private async void SaveKey_Click(object sender, RoutedEventArgs e)
     {

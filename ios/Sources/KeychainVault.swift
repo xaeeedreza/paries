@@ -34,4 +34,6 @@ enum KeychainVault {
 
     static func saveOpenAI(_ value: String) { save(value, account: "openai_api_key") }
     static func loadOpenAI() -> String { load(account: "openai_api_key") }
+    static func saveRelayToken(_ value: String) { save(value, account: "relay_token") }
+    static func loadRelayToken() -> String { load(account: "relay_token") }
 }

@@ -223,6 +223,12 @@ private fun PariesScreen(
     var oaiTestMsg by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var testingOai by remember { mutableStateOf(false) }
     var aiProvider by remember { mutableStateOf(vault.aiProvider) }
+    var voiceEngine by remember { mutableStateOf(vault.voiceEngine) }
+    var useRelay by remember { mutableStateOf(vault.useRelay) }
+    var relayUrl by remember { mutableStateOf(vault.relayUrl) }
+    var relayToken by remember { mutableStateOf(vault.relayToken) }
+    var relayMsg by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var testingRelay by remember { mutableStateOf(false) }
 
     val filePicker = androidx.activity.compose.rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -770,6 +776,66 @@ private fun PariesScreen(
                         }
                         oaiSavedMsg?.let { (ok, msg) -> Spacer(Modifier.height(6.dp)); StatusPill(ok, msg) }
                         oaiTestMsg?.let { (ok, msg) -> Spacer(Modifier.height(6.dp)); StatusPill(ok, msg) }
+                    }
+
+                    GlassCard("🌐 موتور تماس صوتی (دوکاناله واقعی)") {
+                        Text("انتخاب کنید دکمه «شروع تماس» از کدام کانال صوتی استفاده کند (در حالت دوکاناله اگر یکی قطع یا تحریم باشد خودکار روی دیگری سوئیچ می‌شود).", color = Color(0xFFC7E6FF), fontSize = 11.sp, lineHeight = 16.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf("dual" to "دوکاناله", "gemini" to "فقط Gemini", "openai" to "فقط OpenAI").forEach { (id, lbl) ->
+                                GlassChip(lbl, Modifier.weight(1f), active = voiceEngine == id) {
+                                    voiceEngine = id; vault.voiceEngine = id
+                                }
+                            }
+                        }
+                    }
+
+                    GlassCard("☁️ اتصال غیرمستقیم Cloudflare Relay (بدون فیلترشکن)") {
+                        Text("آدرس Worker کلودفلر خود (مثل https://paries-relay.xxx.workers.dev) و RELAY_TOKEN را وارد کنید تا بدون VPN و با چرخش خودکار کلیدهای Gemini/OpenAI متصل شوید.", color = Color(0xFFC7E6FF), fontSize = 11.sp, lineHeight = 16.sp)
+                        SwitchRow("استفاده از Cloudflare Relay (دور زدن تحریم)", useRelay) {
+                            useRelay = it; vault.useRelay = it
+                        }
+                        OutlinedTextField(
+                            value = relayUrl,
+                            onValueChange = { relayUrl = it; relayMsg = null },
+                            singleLine = true,
+                            placeholder = { Text("https://paries-relay.YOUR.workers.dev", color = Color(0x88CCE6FF)) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = relayToken,
+                            onValueChange = { relayToken = it; relayMsg = null },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            placeholder = { Text("RELAY_TOKEN", color = Color(0x88CCE6FF)) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                onClick = {
+                                    vault.relayUrl = relayUrl.trim()
+                                    vault.relayToken = relayToken.trim()
+                                    vault.useRelay = useRelay
+                                    relayMsg = true to "✓ تنظیمات Relay ذخیره شد!"
+                                    testingRelay = true
+                                    MediaAiClient.testRelay(relayUrl, relayToken) { ok, msg -> testingRelay = false; relayMsg = ok to msg }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF22E58B), contentColor = Color(0xFF041019)),
+                                modifier = Modifier.weight(1f)
+                            ) { Text("✓ ذخیره و تست", fontWeight = FontWeight.Bold, fontSize = 11.5.sp) }
+                            Button(
+                                enabled = !testingRelay,
+                                onClick = {
+                                    testingRelay = true; relayMsg = null
+                                    MediaAiClient.testRelay(relayUrl, relayToken) { ok, msg -> testingRelay = false; relayMsg = ok to msg }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5FF), contentColor = Color(0xFF041019)),
+                                modifier = Modifier.weight(1f)
+                            ) { Text(if (testingRelay) "تست..." else "🔍 تست Relay", fontWeight = FontWeight.Bold, fontSize = 11.5.sp) }
+                        }
+                        relayMsg?.let { (ok, msg) -> Spacer(Modifier.height(6.dp)); StatusPill(ok, msg) }
                     }
 
                     GlassCard("🎙️ صدای دستیار ($activeVoice)") {

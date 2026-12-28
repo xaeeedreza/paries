@@ -24,6 +24,9 @@ public sealed class AppSettings
     public bool KeepAliveInBackground { get; set; } = true;
     public double OrbOpacity { get; set; } = 0.94;
     public string AiProvider { get; set; } = "auto"; // auto | gemini | openai
+    public string VoiceEngine { get; set; } = "dual"; // dual | gemini | openai
+    public bool UseRelay { get; set; } = false;
+    public string RelayUrl { get; set; } = "";
 }
 
 /// <summary>DPAPI-encrypted API key vault (compatible with %LOCALAPPDATA%\GeminiVoiceAgent\config.dpapi) + app settings.</summary>
@@ -163,6 +166,37 @@ public static class ConfigStore
         int count = 0;
         try { count = JsonDocument.Parse(body).RootElement.GetProperty("data").GetArrayLength(); } catch { }
         return (true, $"ChatGPT متصل ({sw.ElapsedMilliseconds}ms) · {count} مدل فعال ✓");
+    }
+
+    public static string GetRelayToken()
+    {
+        var d = ReadDpapiDict();
+        if (d.TryGetValue("relay_token", out var el) && el.ValueKind == JsonValueKind.String)
+            return (el.GetString() ?? "").Trim();
+        return (Environment.GetEnvironmentVariable("PARIES_RELAY_TOKEN") ?? "").Trim();
+    }
+
+    public static void SaveRelayToken(string token)
+    {
+        var existing = ReadDpapiDict().ToDictionary(kv => kv.Key, kv => (object)kv.Value);
+        existing["relay_token"] = token.Trim();
+        WriteDpapiDict(existing);
+    }
+
+    public static async Task<(bool Ok, string Message)> TestRelayAsync(string relayUrl)
+    {
+        var baseUrl = relayUrl.Trim().TrimEnd('/');
+        if (!baseUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase) && !baseUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+            return (false, "آدرس Cloudflare Worker باید با https:// شروع شود.");
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
+        using var resp = await http.GetAsync($"{baseUrl}/health").ConfigureAwait(false);
+        var body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode) return (false, $"Relay HTTP {(int)resp.StatusCode}");
+        using var doc = JsonDocument.Parse(body);
+        int g = doc.RootElement.TryGetProperty("geminiKeyCount", out var ge) ? ge.GetInt32() : 0;
+        bool o = doc.RootElement.TryGetProperty("openaiConfigured", out var oe) && oe.GetBoolean();
+        return (true, $"Relay متصل ({sw.ElapsedMilliseconds}ms) · Gemini: {g} کلید · OpenAI: {(o ? "✓" : "✗")}");
     }
 
     public static async Task<(bool Ok, string Message)> TestApiKeyAsync(string? candidate = null)

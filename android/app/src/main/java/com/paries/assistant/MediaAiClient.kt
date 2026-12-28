@@ -39,6 +39,53 @@ object MediaAiClient {
         .writeTimeout(45, TimeUnit.SECONDS)
         .build()
 
+    fun testRelay(relayUrl: String, relayToken: String, onDone: (Boolean, String) -> Unit) {
+        val base = relayUrl.trim().trimEnd('/')
+        if (!base.startsWith("https://") && !base.startsWith("http://")) {
+            onDone(false, "آدرس Cloudflare Worker باید با https:// شروع شود.")
+            return
+        }
+        Thread {
+            val t0 = System.currentTimeMillis()
+            try {
+                val req = Request.Builder().url("$base/health").get().build()
+                http.newCall(req).execute().use { resp ->
+                    val ms = System.currentTimeMillis() - t0
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        onDone(false, "Relay HTTP ${resp.code} (${ms}ms)")
+                        return@Thread
+                    }
+                    val j = JSONObject(body)
+                    val gCount = j.optInt("geminiKeyCount", 0)
+                    val oai = j.optBoolean("openaiConfigured", false)
+                    PariesRuntimeState.pushDiag("RELAY HEALTH OK (${ms}ms) geminiKeys=$gCount openai=$oai")
+                    onDone(true, "Relay متصل (${ms}ms) · Gemini: $gCount کلید · OpenAI: ${if (oai) "✓" else "✗"}")
+                }
+            } catch (t: Throwable) {
+                onDone(false, "خطای اتصال به Relay: ${t.message}")
+            }
+        }.start()
+    }
+
+    private fun geminiEndpoint(vault: VaultStore, path: String): Pair<String, Pair<String, String>> {
+        val relay = vault.relayUrl.trim().trimEnd('/')
+        return if (vault.useRelay && relay.isNotEmpty()) {
+            "$relay/gemini$path" to ("X-Paries-Token" to vault.relayToken.trim())
+        } else {
+            "https://generativelanguage.googleapis.com$path" to ("x-goog-api-key" to vault.apiKey.trim())
+        }
+    }
+
+    private fun openAiEndpoint(vault: VaultStore, path: String): Pair<String, Pair<String, String>> {
+        val relay = vault.relayUrl.trim().trimEnd('/')
+        return if (vault.useRelay && relay.isNotEmpty()) {
+            "$relay/openai$path" to ("X-Paries-Token" to vault.relayToken.trim())
+        } else {
+            "https://api.openai.com$path" to ("Authorization" to "Bearer ${vault.openAiKey.trim()}")
+        }
+    }
+
     fun testOpenAiKey(rawKey: String, onDone: (Boolean, String) -> Unit) {
         val key = rawKey.trim()
         if (key.length < 15 || key.any { it.isWhitespace() }) {
@@ -82,25 +129,26 @@ object MediaAiClient {
     ) {
         Thread {
             val provider = vault.aiProvider
-            val useOpenAi = (provider == "openai" && vault.openAiKey.isNotBlank()) ||
-                (provider == "auto" && vault.apiKey.isBlank() && vault.openAiKey.isNotBlank())
+            val hasGem = vault.apiKey.isNotBlank() || (vault.useRelay && vault.relayUrl.isNotBlank())
+            val hasOai = vault.openAiKey.isNotBlank() || (vault.useRelay && vault.relayUrl.isNotBlank())
+            val useOpenAi = (provider == "openai" && hasOai) || (provider == "auto" && !hasGem && hasOai)
 
             if (useOpenAi) {
-                onDone(callOpenAi(vault.openAiKey, prompt, attachmentBytes, attachmentMime, attachmentName))
-            } else if (vault.apiKey.isNotBlank()) {
-                val res = callGemini(vault.apiKey, prompt, attachmentBytes, attachmentMime, attachmentName)
-                if (!res.ok && provider == "auto" && vault.openAiKey.isNotBlank()) {
-                    onDone(callOpenAi(vault.openAiKey, prompt, attachmentBytes, attachmentMime, attachmentName))
+                onDone(callOpenAi(vault, prompt, attachmentBytes, attachmentMime, attachmentName))
+            } else if (hasGem) {
+                val res = callGemini(vault, prompt, attachmentBytes, attachmentMime, attachmentName)
+                if (!res.ok && provider == "auto" && hasOai) {
+                    onDone(callOpenAi(vault, prompt, attachmentBytes, attachmentMime, attachmentName))
                 } else {
                     onDone(res)
                 }
             } else {
-                onDone(MediaAiResult(false, "هیچ کلید API (Gemini یا OpenAI) تنظیم نشده است."))
+                onDone(MediaAiResult(false, "هیچ کلید API یا Cloudflare Relay تنظیم نشده است."))
             }
         }.start()
     }
 
-    private fun callGemini(key: String, prompt: String, bytes: ByteArray?, mime: String?, name: String?): MediaAiResult {
+    private fun callGemini(vault: VaultStore, prompt: String, bytes: ByteArray?, mime: String?, name: String?): MediaAiResult {
         val parts = JSONArray()
         if (bytes != null && bytes.isNotEmpty() && !mime.isNullOrBlank()) {
             if (mime.startsWith("text/") || mime.contains("json") || mime.contains("xml") || mime.contains("javascript") || mime.contains("python") || (name != null && isCodeExt(name))) {
@@ -117,9 +165,10 @@ object MediaAiClient {
         var lastErr = "خطای نامشخص"
         for (m in models) {
             try {
+                val (url, hdr) = geminiEndpoint(vault, "/v1beta/models/$m:generateContent")
                 val req = Request.Builder()
-                    .url("https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent")
-                    .addHeader("x-goog-api-key", key)
+                    .url(url)
+                    .addHeader(hdr.first, hdr.second)
                     .post(payload.toString().toRequestBody(jsonType))
                     .build()
                 http.newCall(req).execute().use { resp ->
@@ -138,7 +187,7 @@ object MediaAiClient {
         return MediaAiResult(false, lastErr, provider = "Gemini")
     }
 
-    private fun callOpenAi(key: String, prompt: String, bytes: ByteArray?, mime: String?, name: String?): MediaAiResult {
+    private fun callOpenAi(vault: VaultStore, prompt: String, bytes: ByteArray?, mime: String?, name: String?): MediaAiResult {
         val content = JSONArray()
         var effectivePrompt = prompt.ifBlank { "این محتوا را دقیق و به فارسی تحلیل کن." }
         if (bytes != null && bytes.isNotEmpty() && !mime.isNullOrBlank()) {
@@ -157,9 +206,10 @@ object MediaAiClient {
             .put("model", "gpt-4o-mini")
             .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
         return try {
+            val (url, hdr) = openAiEndpoint(vault, "/v1/chat/completions")
             val req = Request.Builder()
-                .url("https://api.openai.com/v1/chat/completions")
-                .addHeader("Authorization", "Bearer $key")
+                .url(url)
+                .addHeader(hdr.first, hdr.second)
                 .post(body.toString().toRequestBody(jsonType))
                 .build()
             http.newCall(req).execute().use { resp ->
@@ -202,9 +252,10 @@ object MediaAiClient {
         var lastErr = "تولید تصویر با Gemini ناموفق بود."
         for (m in models) {
             try {
+                val (url, hdr) = geminiEndpoint(vault, "/v1beta/models/$m:generateContent")
                 val req = Request.Builder()
-                    .url("https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent")
-                    .addHeader("x-goog-api-key", key)
+                    .url(url)
+                    .addHeader(hdr.first, hdr.second)
                     .post(payload.toString().toRequestBody(jsonType))
                     .build()
                 http.newCall(req).execute().use { resp ->
@@ -228,29 +279,32 @@ object MediaAiClient {
     }
 
     private fun generateImageOpenAi(ctx: Context, key: String, prompt: String): MediaAiResult {
-        val body = JSONObject().put("model", "gpt-image-1").put("prompt", prompt).put("size", "1024x1024")
-        return try {
-            val req = Request.Builder()
-                .url("https://api.openai.com/v1/images/generations")
-                .addHeader("Authorization", "Bearer $key")
-                .post(body.toString().toRequestBody(jsonType))
-                .build()
-            http.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) return MediaAiResult(false, "OpenAI Image HTTP ${resp.code}: ${raw.take(180)}", provider = "ChatGPT")
-                val data0 = JSONObject(raw).getJSONArray("data").getJSONObject(0)
-                val b64 = data0.optString("b64_json")
-                if (b64.isNotEmpty()) {
-                    val bytes = Base64.decode(b64, Base64.DEFAULT)
-                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    val saved = saveToPictures(ctx, bytes, "png")
-                    return MediaAiResult(true, "تصویر با ChatGPT ساخته و ذخیره شد ($saved)", bmp, saved, "OpenAI · gpt-image-1")
+        var lastErr = "تولید تصویر OpenAI ناموفق بود."
+        for (model in listOf("gpt-image-2.5-flare", "gpt-image-2", "gpt-image-1")) {
+            val body = JSONObject().put("model", model).put("prompt", prompt).put("size", "1024x1024")
+            try {
+                val req = Request.Builder()
+                    .url("https://api.openai.com/v1/images/generations")
+                    .addHeader("Authorization", "Bearer $key")
+                    .post(body.toString().toRequestBody(jsonType))
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) { lastErr = "OpenAI Image HTTP ${resp.code} ($model): ${raw.take(150)}"; return@use }
+                    val data0 = JSONObject(raw).getJSONArray("data").getJSONObject(0)
+                    val b64 = data0.optString("b64_json")
+                    if (b64.isNotEmpty()) {
+                        val bytes = Base64.decode(b64, Base64.DEFAULT)
+                        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        val saved = saveToPictures(ctx, bytes, "png")
+                        return MediaAiResult(true, "تصویر با ChatGPT ($model) ساخته و ذخیره شد ($saved)", bmp, saved, "OpenAI · $model")
+                    }
                 }
-                MediaAiResult(false, "پاسخ تصویر بدون بایت خام بود.", provider = "ChatGPT")
+            } catch (t: Throwable) {
+                lastErr = "خطای تولید تصویر OpenAI ($model): ${t.message}"
             }
-        } catch (t: Throwable) {
-            MediaAiResult(false, "خطای تولید تصویر OpenAI: ${t.message}", provider = "ChatGPT")
         }
+        return MediaAiResult(false, lastErr, provider = "ChatGPT")
     }
 
     fun generateVideo(vault: VaultStore, prompt: String, onDone: (MediaAiResult) -> Unit) {

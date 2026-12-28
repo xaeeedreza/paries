@@ -171,7 +171,7 @@ enum IOSMediaAI {
             req.httpMethod = "POST"
             req.setValue("Bearer \(oaiKey)", forHTTPHeaderField: "Authorization")
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.httpBody = try? JSONSerialization.data(withJSONObject: ["model": "gpt-image-1", "prompt": prompt, "size": "1024x1024"])
+            req.httpBody = try? JSONSerialization.data(withJSONObject: ["model": "gpt-image-2.5-flare", "prompt": prompt, "size": "1024x1024"])
             if let (rd, rs) = try? await URLSession.shared.data(for: req), (200...299).contains((rs as? HTTPURLResponse)?.statusCode ?? 0),
                let b64 = ((try? JSONSerialization.jsonObject(with: rd) as? [String: Any])?["data"] as? [[String: Any]])?.first?["b64_json"] as? String,
                let bytes = Data(base64Encoded: b64), let img = UIImage(data: bytes) {

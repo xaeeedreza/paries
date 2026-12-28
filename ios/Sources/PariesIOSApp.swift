@@ -13,6 +13,9 @@ final class GeminiIOSLiveClient: ObservableObject {
     @Published var diagLog: [String] = []
     @Published var selectedVoice: String = UserDefaults.standard.string(forKey: "paries_voice") ?? "Puck"
     @Published var aiProvider: String = UserDefaults.standard.string(forKey: "paries_provider") ?? "auto"
+    @Published var voiceEngine: String = UserDefaults.standard.string(forKey: "paries_voice_engine") ?? "dual"
+    @Published var useRelay: Bool = UserDefaults.standard.bool(forKey: "paries_use_relay")
+    @Published var relayUrl: String = UserDefaults.standard.string(forKey: "paries_relay_url") ?? ""
     @Published var keepAliveBackground: Bool = UserDefaults.standard.object(forKey: "paries_keep_bg") as? Bool ?? true
     @Published var explainMode: Bool = true
     @Published var recording = false
@@ -56,18 +59,29 @@ final class GeminiIOSLiveClient: ObservableObject {
     }
 
     func connect(isReconnect: Bool = false) {
+        let relay = relayUrl.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let relayOn = useRelay && !relay.isEmpty
         let key = KeychainVault.load().trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else {
-            lastError = "کلید Gemini وارد نشده (AIza... یا AQ....)"
+        guard relayOn || !key.isEmpty else {
+            lastError = "کلید Gemini وارد نشده (یا Cloudflare Relay را فعال کنید)."
             connState = "error"; statusLabel = "کلید API وارد نشده"; return
         }
         if ws != nil && !isReconnect { return }
         watchdogTask?.cancel(); ws?.cancel(); ws = nil; setupCompleted = false; userDisconnected = false; lastError = ""
-        connState = "connecting"; statusLabel = "در حال اتصال..."
-        logDiag("WS connect start voice=\(selectedVoice)")
+        connState = "connecting"
+        statusLabel = relayOn ? "در حال اتصال (Relay)..." : "در حال اتصال..."
+        logDiag("WS connect start relay=\(relayOn) engine=\(voiceEngine)")
 
-        guard let enc = key.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let url = URL(string: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=\(enc)") else { return }
+        let urlStr: String
+        if relayOn {
+            let wsBase = relay.replacingOccurrences(of: "https://", with: "wss://").replacingOccurrences(of: "http://", with: "ws://")
+            let tok = KeychainVault.loadRelayToken().addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+            urlStr = "\(wsBase)/ws/\(voiceEngine == "openai" ? "openai?model=gpt-realtime-2.1-mini&token=" : "gemini?token=")\(tok)"
+        } else {
+            let enc = key.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? key
+            urlStr = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=\(enc)"
+        }
+        guard let url = URL(string: urlStr) else { return }
         let sock = URLSession.shared.webSocketTask(with: url)
         ws = sock; sock.resume()
         let setup: [String: Any] = [
@@ -246,6 +260,8 @@ struct PariesIOSView: View {
     @State private var draft = ""
     @State private var gemKey = KeychainVault.load()
     @State private var oaiKey = KeychainVault.loadOpenAI()
+    @State private var relayToken = KeychainVault.loadRelayToken()
+    @State private var relayMsg = ""
     @State private var gemMsg = ""
     @State private var oaiMsg = ""
     @State private var showKey = false
@@ -261,7 +277,7 @@ struct PariesIOSView: View {
             LinearGradient(colors: [Color(red: 0.04, green: 0.24, blue: 0.52), Color(red: 0.02, green: 0.13, blue: 0.30)], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
             VStack(spacing: 10) {
                 HStack {
-                    Text("پریس · iOS v4.1").font(.headline).foregroundStyle(.white)
+                    Text("پریس · iOS v4.2").font(.headline).foregroundStyle(.white)
                     Spacer()
                     Circle().fill(live.connState == "connected" ? Color.green : live.connState == "connecting" ? Color.orange : live.connState == "error" ? Color.red : Color.gray).frame(width: 8, height: 8)
                     Text(live.statusLabel).font(.caption).foregroundStyle(.cyan).lineLimit(1)
@@ -299,6 +315,20 @@ struct PariesIOSView: View {
                             }.pickerStyle(.segmented).onChange(of: live.aiProvider) { _, v in UserDefaults.standard.set(v, forKey: "paries_provider") }
 
                             Toggle("فعال‌ماندن صدای پس‌زمینه", isOn: $live.keepAliveBackground).foregroundStyle(.white)
+                            Toggle("Cloudflare Relay (بدون فیلترشکن)", isOn: $live.useRelay).foregroundStyle(.white)
+                                .onChange(of: live.useRelay) { _, v in UserDefaults.standard.set(v, forKey: "paries_use_relay") }
+                            TextField("https://paries-relay.YOUR.workers.dev", text: $live.relayUrl).textFieldStyle(.roundedBorder)
+                            SecureField("RELAY_TOKEN", text: $relayToken).textFieldStyle(.roundedBorder)
+                            Button("ذخیره و تست Relay") {
+                                UserDefaults.standard.set(live.relayUrl, forKey: "paries_relay_url")
+                                KeychainVault.saveRelayToken(relayToken)
+                                Task {
+                                    guard let u = URL(string: live.relayUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/ ")) + "/health") else { relayMsg = "✗ آدرس نامعتبر"; return }
+                                    if let (_, r) = try? await URLSession.shared.data(from: u), (r as? HTTPURLResponse)?.statusCode == 200 { relayMsg = "✓ Relay متصل" }
+                                    else { relayMsg = "✗ Relay پاسخ نداد" }
+                                }
+                            }.buttonStyle(.bordered)
+                            if !relayMsg.isEmpty { Text(relayMsg).font(.caption).foregroundStyle(relayMsg.hasPrefix("✓") ? .green : .red) }
                             Button("تغییر صدا: \(live.selectedVoice)") { live.cycleVoice() }.foregroundStyle(.cyan)
                             Button("راهنمای مجوزها و Action Button") { showGuide = true }.foregroundStyle(.yellow)
                             Text("🩺 لاگ:\n" + live.diagLog.suffix(6).joined(separator: "\n")).font(.system(size: 10, design: .monospaced)).foregroundStyle(.cyan)

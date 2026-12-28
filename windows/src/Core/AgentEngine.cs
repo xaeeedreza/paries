@@ -39,7 +39,10 @@ public sealed class AgentEngine : IAsyncDisposable
     private LiveSession? _live;
     private LiveSession? _stt;
     private readonly InstantRouter _router = new();
+    private readonly IdempotencyGuard _idempotency = new();
     private readonly SemaphoreSlim _toolLock = new(1, 1);
+    private OpenAiRealtimeSession? _oaiLive;
+    private string _activeVoiceBackend = "gemini";
     private readonly Dictionary<string, int> _locateFailCounts = new(StringComparer.OrdinalIgnoreCase);
     private readonly AutonomousAgent _autonomy;
     private int _consecutiveToolFails;
@@ -58,7 +61,7 @@ public sealed class AgentEngine : IAsyncDisposable
     private CancellationTokenSource? _loopCts;
     private Task? _screenLoop;
 
-    public bool IsConnected => _live?.IsOpen == true;
+    public bool IsConnected => _live?.IsOpen == true || _oaiLive?.IsOpen == true;
     public event Action<string, string>? StatusChanged;      // (mode, label)
     public event Action<string, string, bool>? Transcript;   // (role: user|model|sys|instant, text, append)
     public event Action? TurnEnded;                          // splits chat bubbles cleanly per turn
@@ -95,7 +98,8 @@ public sealed class AgentEngine : IAsyncDisposable
     {
         // Hardened 420ms post-speaker echo guard stops laptop speaker reverb from re-triggering FastVad parrot loops!
         bool echoGuard = !Settings.SpeakerMuted && (Speaker.IsPlaying || (DateTime.UtcNow - Speaker.LastPlayedUtc).TotalMilliseconds < 420);
-        if (_live?.IsOpen == true && !echoGuard) _ = _live.SendAudioAsync(pcm);
+        if (_activeVoiceBackend == "openai" && _oaiLive?.IsOpen == true && !echoGuard) _ = _oaiLive.SendAudio16kAsync(pcm);
+        if (_activeVoiceBackend != "openai" && _live?.IsOpen == true && !echoGuard) _ = _live.SendAudioAsync(pcm);
         if (_stt?.IsOpen == true && !echoGuard && (Settings.InstantMode || Settings.LiveDictation)) _ = _stt.SendAudioAsync(pcm);
     }
 
@@ -268,17 +272,58 @@ public sealed class AgentEngine : IAsyncDisposable
             });
         };
 
-        await _live.ConnectAsync(new LiveOptions
+        var relayUrl = Settings.UseRelay && !string.IsNullOrWhiteSpace(Settings.RelayUrl) ? Settings.RelayUrl.Trim() : null;
+        var relayTok = relayUrl != null ? ConfigStore.GetRelayToken() : null;
+        var oaiKey = ConfigStore.GetOpenAiKey();
+
+        // Direct OpenAI Realtime Voice mode
+        bool wantsOpenAiOnly = Settings.VoiceEngine == "openai" ||
+            (Settings.VoiceEngine == "dual" && string.IsNullOrWhiteSpace(key) && relayUrl == null && !string.IsNullOrWhiteSpace(oaiKey));
+        if (wantsOpenAiOnly)
         {
-            ApiKey = key,
-            Model = "gemini-4-live",
-            Voice = Settings.Voice,
-            ThinkingLevel = Settings.ThinkingLevel,
-            FastVad = Settings.FastVad,
-            SystemInstruction = BuildSystemInstruction(),
-            FunctionDeclarations = BuildTools(),
-            ResumptionHandle = isReconnect ? _lastResumeHandle : null,
-        }, ct).ConfigureAwait(false);
+            _activeVoiceBackend = "openai";
+            _oaiLive = new OpenAiRealtimeSession();
+            _oaiLive.AudioReceived += pcm => { if (!Settings.SpeakerMuted) Speaker.Play(pcm); };
+            _oaiLive.InputTranscript += t => { Transcript?.Invoke("user", t, true); };
+            _oaiLive.OutputTranscript += t => { _lastModelSpeechUtc = DateTime.UtcNow; Transcript?.Invoke("model", t, true); };
+            _oaiLive.Closed += r => { if (!_userDisconnected) StatusChanged?.Invoke("", "قطع شد (OpenAI): " + r); };
+            _oaiLive.Error += e => AgentLog.Write("OAI-RT", e);
+            await _oaiLive.ConnectAsync(oaiKey, relayUrl, relayTok, "gpt-realtime-2.1-mini", BuildSystemInstruction(), ct).ConfigureAwait(false);
+            Mic.Muted = false; Mic.Start();
+            StatusChanged?.Invoke("connected", relayUrl != null ? "متصل · ChatGPT (Relay)" : "متصل · ChatGPT Realtime");
+            return;
+        }
+        _activeVoiceBackend = "gemini";
+        try
+        {
+            await _live.ConnectAsync(new LiveOptions
+            {
+                ApiKey = key,
+                RelayUrl = relayUrl,
+                RelayToken = relayTok,
+                Model = "gemini-4-live",
+                Voice = Settings.Voice,
+                ThinkingLevel = Settings.ThinkingLevel,
+                FastVad = Settings.FastVad,
+                SystemInstruction = BuildSystemInstruction(),
+                FunctionDeclarations = BuildTools(),
+                ResumptionHandle = isReconnect ? _lastResumeHandle : null,
+            }, ct).ConfigureAwait(false);
+        }
+        catch (Exception gemEx) when (Settings.VoiceEngine == "dual" && (relayUrl != null || !string.IsNullOrWhiteSpace(oaiKey)))
+        {
+            AgentLog.Write("WS", $"Dual auto-failover Gemini -> OpenAI Realtime ({gemEx.Message})");
+            Transcript?.Invoke("sys", "🔄 اتصال Gemini ناموفق بود؛ سوئیچ خودکار به ChatGPT Realtime...", false);
+            _activeVoiceBackend = "openai";
+            _oaiLive = new OpenAiRealtimeSession();
+            _oaiLive.AudioReceived += pcm => { if (!Settings.SpeakerMuted) Speaker.Play(pcm); };
+            _oaiLive.InputTranscript += t => Transcript?.Invoke("user", t, true);
+            _oaiLive.OutputTranscript += t => Transcript?.Invoke("model", t, true);
+            await _oaiLive.ConnectAsync(oaiKey, relayUrl, relayTok, "gpt-realtime-2.1-mini", BuildSystemInstruction(), ct).ConfigureAwait(false);
+            Mic.Muted = false; Mic.Start();
+            StatusChanged?.Invoke("connected", "متصل · ChatGPT Realtime (Failover)");
+            return;
+        }
         AgentLog.Write("WS", $"Live connected in {(int)_live.ConnectLatency.TotalMilliseconds}ms");
 
         // Track B: gemini-transcribe-live-1 (independent GoAway watchdog auto-reconnect!)
@@ -315,7 +360,9 @@ public sealed class AgentEngine : IAsyncDisposable
                 if (!_userDisconnected && !Stop.IsStopped && (Settings.InstantMode || Settings.LiveDictation))
                     _ = RotateSttAsync();
             };
-            await stt.ConnectAsync(new LiveOptions { ApiKey = key, Model = "gemini-transcribe-live-1", TranscribeOnly = true }, ct).ConfigureAwait(false);
+            var relayUrl = Settings.UseRelay && !string.IsNullOrWhiteSpace(Settings.RelayUrl) ? Settings.RelayUrl.Trim() : null;
+            var relayTok = relayUrl != null ? ConfigStore.GetRelayToken() : null;
+            await stt.ConnectAsync(new LiveOptions { ApiKey = key, RelayUrl = relayUrl, RelayToken = relayTok, Model = "gemini-transcribe-live-1", TranscribeOnly = true }, ct).ConfigureAwait(false);
             _stt = stt;
             AgentLog.Write("STT", $"Connected in {(int)stt.ConnectLatency.TotalMilliseconds}ms");
             Transcript?.Invoke("sys", $"✓ موتور آنی وسطِ جمله فعال شد (STT: {(int)stt.ConnectLatency.TotalMilliseconds}ms)", false);
@@ -367,6 +414,7 @@ public sealed class AgentEngine : IAsyncDisposable
         Mic.Stop();
         Speaker.Flush();
         if (_live != null) { var l = _live; _live = null; await l.DisposeAsync(); }
+        if (_oaiLive != null) { var o = _oaiLive; _oaiLive = null; await o.DisposeAsync(); }
         if (_stt != null) { var s = _stt; _stt = null; await s.DisposeAsync(); }
         if (userInitiated)
         {
@@ -460,6 +508,7 @@ public sealed class AgentEngine : IAsyncDisposable
         if (string.IsNullOrWhiteSpace(text)) return;
         Store.ExtractPreferences(text);
         Transcript?.Invoke("user", text, false);
+        if (_activeVoiceBackend == "openai" && _oaiLive?.IsOpen == true) { await _oaiLive.SendTextAsync(text); return; }
         if (_live?.IsOpen == true) { await _live.SendTextAsync(text); return; }
         // Offline fallback when disconnected
         var r = InstantRouter.ExecuteOffline(text, Store, Stop);
@@ -523,6 +572,20 @@ public sealed class AgentEngine : IAsyncDisposable
             var argsJson = call.Args.ToJsonString();
             var task = Store.AddTask(call.Name, "tool", argsJson);
             StatusChanged?.Invoke("acting", $"اجرا: {call.Name}");
+            var cached = _idempotency.CheckCallId(call.Id);
+            if (cached != null)
+            {
+                AgentLog.Write("DEDUP", $"Cached replay callId={call.Id} ({call.Name})");
+                if (_live?.IsOpen == true) await _live.SendToolResponseAsync(call.Id, call.Name, cached, null).ConfigureAwait(false);
+                return;
+            }
+            if (_idempotency.IsDuplicateSemantic(call.Name, call.Args))
+            {
+                AgentLog.Write("DEDUP", $"Suppressed jitter duplicate tool={call.Name}");
+                var dupRes = new JsonObject { ["ok"] = true, ["deduped"] = true, ["note"] = "Duplicate action within jitter window skipped." };
+                if (_live?.IsOpen == true) await _live.SendToolResponseAsync(call.Id, call.Name, dupRes, null).ConfigureAwait(false);
+                return;
+            }
             JsonObject res;
             try
             {
@@ -531,6 +594,7 @@ public sealed class AgentEngine : IAsyncDisposable
             catch (EmergencyStopException ex) { res = new JsonObject { ["ok"] = false, ["stopped"] = true, ["error"] = ex.Message }; }
             catch (OperationCanceledException) { res = new JsonObject { ["ok"] = false, ["cancelled"] = true, ["error"] = "Cancelled by new user command or stop." }; }
             catch (Exception ex) { res = new JsonObject { ["ok"] = false, ["error"] = ex.Message }; }
+            _idempotency.Record(call.Id, res);
 
             bool ok = res["ok"]?.GetValue<bool>() ?? true;
             if (ok) _consecutiveToolFails = 0;

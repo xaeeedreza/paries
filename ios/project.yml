@@ -19,15 +19,15 @@ targets:
         CODE_SIGNING_ALLOWED: "NO"
         CODE_SIGNING_REQUIRED: "NO"
         CODE_SIGN_IDENTITY: ""
-        MARKETING_VERSION: "4.1.0"
-        CURRENT_PROJECT_VERSION: "410"
+        MARKETING_VERSION: "4.2.0"
+        CURRENT_PROJECT_VERSION: "420"
         TARGETED_DEVICE_FAMILY: "1,2"
     info:
       path: Info.plist
       properties:
         CFBundleDisplayName: Paries
-        CFBundleShortVersionString: "4.1.0"
-        CFBundleVersion: "410"
+        CFBundleShortVersionString: "4.2.0"
+        CFBundleVersion: "420"
         UILaunchScreen: {}
         UIBackgroundModes:
           - audio

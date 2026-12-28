@@ -1,0 +1,209 @@
+/**
+ * Paries · پریس v4.2.0 — Cloudflare Worker Edge Relay
+ * Zero-VPN proxy + automatic multi-key rotation across up to 3 Gemini keys + OpenAI REST & Realtime WS relay.
+ *
+ * Required Cloudflare Secrets (NEVER commit real keys to Git!):
+ *   - RELAY_TOKEN     : shared bearer token protecting all routes except /health
+ *   - GEMINI_KEY_1    : primary Gemini API key (AQ... or AIza...)
+ *   - GEMINI_KEY_2    : optional backup Gemini API key
+ *   - GEMINI_KEY_3    : optional backup Gemini API key
+ *   - OPENAI_API_KEY  : optional OpenAI API key (sk-...)
+ */
+
+function corsHeaders(origin = "*") {
+  return {
+    "Access-Control-Allow-Origin": origin,
+    "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Paries-Token, x-goog-api-key, OpenAI-Beta",
+  };
+}
+
+function timingSafeEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const max = Math.max(a.length, b.length);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < max; i++) {
+    diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  }
+  return diff === 0;
+}
+
+function isAuthorized(req, url, env) {
+  if (!env.RELAY_TOKEN) return false;
+  const headerTok = req.headers.get("X-Paries-Token") || "";
+  const auth = req.headers.get("Authorization") || "";
+  const bearerTok = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  const queryTok = url.searchParams.get("token") || "";
+  return (
+    timingSafeEqual(headerTok, env.RELAY_TOKEN) ||
+    timingSafeEqual(bearerTok, env.RELAY_TOKEN) ||
+    timingSafeEqual(queryTok, env.RELAY_TOKEN)
+  );
+}
+
+function geminiKeys(env) {
+  return [env.GEMINI_KEY_1, env.GEMINI_KEY_2, env.GEMINI_KEY_3]
+    .map((k) => (k || "").trim())
+    .filter((k) => k.length > 10);
+}
+
+function jsonResp(obj, status = 200) {
+  return new Response(JSON.stringify(obj), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8", ...corsHeaders() },
+  });
+}
+
+async function pipeWebSockets(clientWs, upstreamWs) {
+  clientWs.accept();
+  upstreamWs.accept();
+
+  clientWs.addEventListener("message", (ev) => {
+    try { upstreamWs.send(ev.data); } catch {}
+  });
+  upstreamWs.addEventListener("message", (ev) => {
+    try { clientWs.send(ev.data); } catch {}
+  });
+  clientWs.addEventListener("close", (ev) => {
+    try { upstreamWs.close(ev.code || 1000, ev.reason || ""); } catch {}
+  });
+  upstreamWs.addEventListener("close", (ev) => {
+    try { clientWs.close(ev.code || 1000, ev.reason || ""); } catch {}
+  });
+  clientWs.addEventListener("error", () => {
+    try { upstreamWs.close(1011, "client_error"); } catch {}
+  });
+  upstreamWs.addEventListener("error", () => {
+    try { clientWs.close(1011, "upstream_error"); } catch {}
+  });
+}
+
+async function handleGeminiWs(env) {
+  const keys = geminiKeys(env);
+  if (keys.length === 0) return jsonResp({ ok: false, error: "No GEMINI_KEY_* secrets configured." }, 503);
+
+  let lastStatus = 502;
+  let lastErr = "";
+  for (let i = 0; i < keys.length; i++) {
+    const upstreamUrl = `https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(keys[i])}`;
+    try {
+      const resp = await fetch(upstreamUrl, { headers: { Upgrade: "websocket" } });
+      if (resp.status === 101 && resp.webSocket) {
+        const pair = new WebSocketPair();
+        const [client, server] = Object.values(pair);
+        pipeWebSockets(server, resp.webSocket);
+        return new Response(null, { status: 101, webSocket: client });
+      }
+      lastStatus = resp.status;
+      lastErr = await resp.text().catch(() => "");
+    } catch (e) {
+      lastErr = String(e && e.message ? e.message : e);
+    }
+  }
+  return jsonResp({ ok: false, error: `All ${keys.length} Gemini keys failed WS upgrade`, status: lastStatus, detail: lastErr.slice(0, 240) }, lastStatus);
+}
+
+async function handleOpenAiWs(url, env) {
+  const key = (env.OPENAI_API_KEY || "").trim();
+  if (!key) return jsonResp({ ok: false, error: "OPENAI_API_KEY secret not configured." }, 503);
+  const model = url.searchParams.get("model") || "gpt-realtime-2.1-mini";
+  const upstreamUrl = `https://api.openai.com/v1/realtime?model=${encodeURIComponent(model)}`;
+  try {
+    const resp = await fetch(upstreamUrl, {
+      headers: {
+        Upgrade: "websocket",
+        Authorization: `Bearer ${key}`,
+      },
+    });
+    if (resp.status === 101 && resp.webSocket) {
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      pipeWebSockets(server, resp.webSocket);
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    const errText = await resp.text().catch(() => "");
+    return jsonResp({ ok: false, error: "OpenAI Realtime upgrade failed", status: resp.status, detail: errText.slice(0, 280) }, resp.status);
+  } catch (e) {
+    return jsonResp({ ok: false, error: String(e && e.message ? e.message : e) }, 502);
+  }
+}
+
+async function handleGeminiRest(req, url, env) {
+  const keys = geminiKeys(env);
+  if (keys.length === 0) return jsonResp({ ok: false, error: "No GEMINI_KEY_* secrets configured." }, 503);
+  const subPath = url.pathname.replace(/^\/gemini/, "") || "/v1beta/models";
+  const outParams = new URLSearchParams(url.searchParams);
+  outParams.delete("token");
+  outParams.delete("key");
+  const qs = outParams.toString();
+  const body = req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer();
+
+  let lastResp = null;
+  for (let i = 0; i < keys.length; i++) {
+    const target = `https://generativelanguage.googleapis.com${subPath}${qs ? "?" + qs : ""}`;
+    const headers = new Headers();
+    headers.set("x-goog-api-key", keys[i]);
+    const ct = req.headers.get("Content-Type");
+    if (ct) headers.set("Content-Type", ct);
+
+    const resp = await fetch(target, { method: req.method, headers, body });
+    if (resp.ok || (resp.status !== 429 && resp.status !== 403 && resp.status !== 500 && resp.status !== 503)) {
+      const h = new Headers(resp.headers);
+      Object.entries(corsHeaders()).forEach(([k, v]) => h.set(k, v));
+      h.set("X-Paries-Key-Slot", String(i + 1));
+      return new Response(resp.body, { status: resp.status, headers: h });
+    }
+    lastResp = resp;
+  }
+  const h = new Headers(lastResp.headers);
+  Object.entries(corsHeaders()).forEach(([k, v]) => h.set(k, v));
+  return new Response(lastResp.body, { status: lastResp.status, headers: h });
+}
+
+async function handleOpenAiRest(req, url, env) {
+  const key = (env.OPENAI_API_KEY || "").trim();
+  if (!key) return jsonResp({ ok: false, error: "OPENAI_API_KEY secret not configured." }, 503);
+  const subPath = url.pathname.replace(/^\/openai/, "") || "/v1/models";
+  const outParams = new URLSearchParams(url.searchParams);
+  outParams.delete("token");
+  const qs = outParams.toString();
+  const body = req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer();
+
+  const headers = new Headers();
+  headers.set("Authorization", `Bearer ${key}`);
+  const ct = req.headers.get("Content-Type");
+  if (ct) headers.set("Content-Type", ct);
+
+  const resp = await fetch(`https://api.openai.com${subPath}${qs ? "?" + qs : ""}`, { method: req.method, headers, body });
+  const h = new Headers(resp.headers);
+  Object.entries(corsHeaders()).forEach(([k, v]) => h.set(k, v));
+  return new Response(resp.body, { status: resp.status, headers: h });
+}
+
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders() });
+
+    if (url.pathname === "/health" || url.pathname === "/") {
+      return jsonResp({
+        ok: true,
+        relay: "paries-v4.2",
+        geminiKeyCount: geminiKeys(env).length,
+        openaiConfigured: !!(env.OPENAI_API_KEY && env.OPENAI_API_KEY.trim().length > 10),
+        authRequired: true,
+      });
+    }
+
+    if (!isAuthorized(req, url, env)) {
+      return jsonResp({ ok: false, error: "Unauthorized — invalid or missing RELAY_TOKEN." }, 401);
+    }
+
+    if (url.pathname === "/ws/gemini") return handleGeminiWs(env);
+    if (url.pathname === "/ws/openai") return handleOpenAiWs(url, env);
+    if (url.pathname.startsWith("/gemini/")) return handleGeminiRest(req, url, env);
+    if (url.pathname.startsWith("/openai/")) return handleOpenAiRest(req, url, env);
+
+    return jsonResp({ ok: false, error: "Route not found. Use /health, /ws/gemini, /ws/openai, /gemini/*, /openai/*." }, 404);
+  },
+};

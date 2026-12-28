@@ -18,9 +18,11 @@ import java.util.concurrent.TimeUnit
 class GeminiLiveClient(
     private val vault: VaultStore,
     private val audio: AudioEngine,
+    private val idempotency: IdempotencyGuard,
     private val onStatus: (String, String) -> Unit,
     private val onTranscript: (String, String) -> Unit,
-    private val onToolExecute: (String, JSONObject) -> JSONObject
+    private val onToolExecute: (String, JSONObject) -> JSONObject,
+    private val onFatalFailover: (String) -> Unit = {}
 ) {
     // Force HTTP/1.1 + tight timeouts to eliminate ALPN/HTTP2 WebSocket hangs on mobile VPNs (v2ray/Xray/TUN).
     private val client = OkHttpClient.Builder()
@@ -121,11 +123,14 @@ class GeminiLiveClient(
     }
 
     fun connect(isReconnect: Boolean = false) {
+        val relay = vault.relayUrl.trim().trimEnd('/')
+        val useRelay = vault.useRelay && relay.isNotEmpty()
         val key = vault.apiKey.trim()
-        if (key.isBlank()) {
-            val err = "کلید API وارد نشده — از تب تنظیمات کلید AIza... یا AQ.... را ذخیره کنید."
+        if (!useRelay && key.isBlank()) {
+            val err = "کلید API وارد نشده — از تب تنظیمات کلید AIza.../AQ... یا Cloudflare Relay را فعال کنید."
             PariesRuntimeState.lastError.value = err
             onStatus("error", "کلید API وارد نشده")
+            onFatalFailover(err)
             return
         }
         if (ws != null && !isReconnect) return
@@ -137,12 +142,18 @@ class GeminiLiveClient(
         if (!isReconnect) reconnectAttempts = 0
         connectStartMs = System.currentTimeMillis()
         PariesRuntimeState.lastError.value = ""
-        val label = if (isReconnect) "در حال اتصال (${reconnectAttempts}/3)..." else "در حال اتصال..."
+        val label = if (isReconnect) "در حال اتصال (${reconnectAttempts}/3)..." else if (useRelay) "در حال اتصال Gemini (Relay)..." else "در حال اتصال Gemini..."
         onStatus("connecting", label)
-        PariesRuntimeState.pushDiag("WS connect start voice=${vault.voice} keyLen=${key.length} reconnect=$isReconnect")
+        PariesRuntimeState.pushDiag("WS connect start useRelay=$useRelay voice=${vault.voice} keyLen=${key.length}")
 
-        val encKey = try { URLEncoder.encode(key, "UTF-8") } catch (_: Throwable) { key }
-        val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$encKey"
+        val url = if (useRelay) {
+            val wsBase = relay.replaceFirst(Regex("^https://"), "wss://").replaceFirst(Regex("^http://"), "ws://")
+            val tok = try { URLEncoder.encode(vault.relayToken.trim(), "UTF-8") } catch (_: Throwable) { vault.relayToken.trim() }
+            "$wsBase/ws/gemini?token=$tok"
+        } else {
+            val encKey = try { URLEncoder.encode(key, "UTF-8") } catch (_: Throwable) { key }
+            "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$encKey"
+        }
         val req = Request.Builder().url(url).build()
         mainHandler.postDelayed(watchdogRunnable, 15000L)
 
@@ -197,13 +208,15 @@ class GeminiLiveClient(
                     raw.contains("location is not supported", true) ||
                     raw.contains("api key not valid", true)
                 if (fatal || userDisconnected) {
-                    PariesRuntimeState.lastError.value = if (httpCode != null) "HTTP $httpCode: $hint" else hint
+                    val fullMsg = if (httpCode != null) "HTTP $httpCode: $hint" else hint
+                    PariesRuntimeState.lastError.value = fullMsg
                     onStatus("error", if (httpCode != null) "خطای HTTP $httpCode" else "خطای اتصال")
+                    if (fatal && !userDisconnected) onFatalFailover(fullMsg)
                     return
                 }
-                if (reconnectAttempts < 3) {
+                if (reconnectAttempts < 2) {
                     reconnectAttempts++
-                    onStatus("connecting", "تلاش مجدد (${reconnectAttempts}/3)...")
+                    onStatus("connecting", "تلاش مجدد (${reconnectAttempts}/2)...")
                     Thread {
                         Thread.sleep(1000L * reconnectAttempts)
                         if (!userDisconnected) connect(isReconnect = false)
@@ -211,6 +224,7 @@ class GeminiLiveClient(
                 } else {
                     PariesRuntimeState.lastError.value = hint
                     onStatus("error", "خطای اتصال — تنظیمات را ببینید")
+                    onFatalFailover(hint)
                 }
             }
         })
@@ -316,7 +330,16 @@ class GeminiLiveClient(
                 val id = c.optString("id")
                 val name = c.optString("name")
                 val args = c.optJSONObject("args") ?: JSONObject()
-                val res = onToolExecute(name, args)
+                val cached = idempotency.checkCallId(id)
+                val res = if (cached != null) {
+                    PariesRuntimeState.pushDiag("DEDUP callId=$id ($name)")
+                    cached
+                } else if (idempotency.isDuplicateSemantic(name, args)) {
+                    PariesRuntimeState.pushDiag("DEDUP jitter=$name")
+                    JSONObject().put("ok", true).put("deduped", true)
+                } else {
+                    onToolExecute(name, args).also { idempotency.record(id, it) }
+                }
                 val fr = JSONObject().put("id", id).put("name", name).put("response", res)
                 if (!vault.explainMode) fr.put("scheduling", "SILENT")
                 ws?.send(JSONObject().put("toolResponse", JSONObject().put("functionResponses", JSONArray().put(fr))).toString())
@@ -412,6 +435,10 @@ class GeminiLiveClient(
 
         return JSONArray()
             .put(fn("tap_screen", "Tap normalized 0..1000 screen coordinates.", JSONObject().put("x", n()).put("y", n()), "x", "y"))
+            .put(fn("long_press_screen", "Press and HOLD normalized 0..1000 coords for duration_ms (e.g. voice note, context menu).", JSONObject().put("x", n()).put("y", n()).put("duration_ms", n()), "x", "y"))
+            .put(fn("dump_ui_nodes", "Inspect clickable/editable UI nodes on screen with normalized coords via Accessibility (fast, no vision needed).", JSONObject()))
+            .put(fn("read_clipboard", "Read Android clipboard text.", JSONObject()))
+            .put(fn("write_clipboard", "Copy text into Android clipboard.", JSONObject().put("text", s()), "text"))
             .put(fn("swipe_screen", "Swipe from (x1,y1) to (x2,y2) in 0..1000 coords.", JSONObject().put("x1", n()).put("y1", n()).put("x2", n()).put("y2", n()), "x1", "y1", "x2", "y2"))
             .put(fn("click_text", "Click visible button/label using Android Accessibility.", JSONObject().put("text", s()), "text"))
             .put(fn("type_text", "Type text into focused Android input field.", JSONObject().put("text", s()), "text"))

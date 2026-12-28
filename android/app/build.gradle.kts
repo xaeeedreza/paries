@@ -12,8 +12,8 @@ android {
         applicationId = "com.paries.assistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 410
-        versionName = "4.1.0"
+        versionCode = 420
+        versionName = "4.2.0"
     }
 
     buildTypes {

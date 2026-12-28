@@ -40,6 +40,48 @@ class PariesAccessibilityService : AccessibilityService() {
         return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
+    fun longPress(x: Float, y: Float, durationMs: Long = 1800): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0, durationMs.coerceIn(400, 15_000))
+        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
+    /** Deep OS awareness: dumps visible clickable/editable UI nodes with normalized coords (like Windows UIA!). */
+    fun dumpUiNodes(maxNodes: Int = 55): org.json.JSONArray {
+        val arr = org.json.JSONArray()
+        val root = rootInActiveWindow ?: return arr
+        val dm = resources.displayMetrics
+        val rect = android.graphics.Rect()
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        while (queue.isNotEmpty() && arr.length() < maxNodes) {
+            val n = queue.removeFirst()
+            try {
+                val label = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                if (label.isNotEmpty() && (n.isClickable || n.isEditable || n.isLongClickable)) {
+                    n.getBoundsInScreen(rect)
+                    if (rect.width() > 4 && rect.height() > 4) {
+                        val nx = ((rect.centerX().toDouble() / dm.widthPixels) * 1000).toInt().coerceIn(0, 1000)
+                        val ny = ((rect.centerY().toDouble() / dm.heightPixels) * 1000).toInt().coerceIn(0, 1000)
+                        arr.put(
+                            org.json.JSONObject()
+                                .put("label", label.take(60))
+                                .put("nx", nx)
+                                .put("ny", ny)
+                                .put("clickable", n.isClickable)
+                                .put("longClickable", n.isLongClickable)
+                                .put("editable", n.isEditable)
+                        )
+                    }
+                }
+                for (i in 0 until n.childCount) {
+                    n.getChild(i)?.let { queue.add(it) }
+                }
+            } catch (_: Throwable) {}
+        }
+        return arr
+    }
+
     fun clickByText(query: String): Boolean {
         val root = rootInActiveWindow ?: return false
         val matches = root.findAccessibilityNodeInfosByText(query)

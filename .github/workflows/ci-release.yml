@@ -82,6 +82,37 @@ jobs:
           path: out/*
           if-no-files-found: error
 
+  build-linux:
+    name: Build Linux (x64 Avalonia .NET 10)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install Linux X11/Font dependencies
+        run: sudo apt-get update && sudo apt-get install -y libice6 libsm6 libfontconfig1 libx11-6
+
+      - name: Publish Paries Linux x64
+        run: |
+          TAG="${{ github.event.inputs.release_tag }}"
+          if [ -z "$TAG" ] && [ "${{ github.ref_type }}" = "tag" ]; then TAG="${{ github.ref_name }}"; fi
+          if [ -z "$TAG" ]; then TAG="v4.2.0"; fi
+          mkdir -p dist/linux-x64 out_linux
+          dotnet publish linux/Paries.Linux.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/linux-x64
+          chmod +x dist/linux-x64/paries-linux
+          dist/linux-x64/paries-linux --selftest
+          tar -czf "out_linux/Paries-${TAG}-linux-x64.tar.gz" -C dist/linux-x64 .
+          ls -lh out_linux/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paries-linux
+          path: out_linux/*
+          if-no-files-found: error
+
   build-apple:
     name: Build macOS (Universal) & iOS (IPA) on Intel Mac
     runs-on: macos-15-intel
@@ -155,7 +186,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-windows, build-android, build-apple]
+    needs: [build-windows, build-android, build-linux, build-apple]
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
@@ -186,6 +217,7 @@ jobs:
           ## دانلود مستقیم (Assets)
           - **Windows (x64):** `Paries-__TAG__-windows-x64.exe` و `Paries-__TAG__-windows-x64.zip` (همراه با `paries_bridge_autostart.py` v2)
           - **Android (APK):** `Paries-__TAG__-android-universal.apk`
+          - **Linux (x64 tar.gz):** `Paries-__TAG__-linux-x64.tar.gz` *(Avalonia .NET 10 + X11/Wayland + xdotool/grim/ffmpeg)*
           - **macOS (Universal DMG & ZIP):** `Paries-__TAG__-macos-universal.dmg` و `Paries-__TAG__-macos-universal.zip`
           - **iOS (Unsigned IPA):** `Paries-__TAG__-ios-unsigned.ipa` *(نیاز به ساین/سایدلود؛ دکمه شناور سراسری خارج از اپ توسط سندباکس اپل محدود است)*
           - **Checksums:** `SHA256SUMS.txt`

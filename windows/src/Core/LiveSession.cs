@@ -11,6 +11,8 @@ public sealed class LiveOptions
 {
     public string ApiKey { get; set; } = "";
     public string Model { get; set; } = "gemini-4-live";
+    public string? RelayUrl { get; set; }
+    public string? RelayToken { get; set; }
     /// <summary>True for gemini-transcribe-live-1 (text-only streaming speech-to-text with interim hypotheses).</summary>
     public bool TranscribeOnly { get; set; }
     public string Voice { get; set; } = "Puck";
@@ -61,12 +63,23 @@ public sealed class LiveSession : IAsyncDisposable
     public async Task ConnectAsync(LiveOptions opt, CancellationToken ct = default)
     {
         _opt = opt;
-        if (string.IsNullOrWhiteSpace(opt.ApiKey)) throw new InvalidOperationException("Gemini API key is not configured.");
+        bool useRelay = !string.IsNullOrWhiteSpace(opt.RelayUrl);
+        if (!useRelay && string.IsNullOrWhiteSpace(opt.ApiKey)) throw new InvalidOperationException("Gemini API key is not configured.");
         var sw = System.Diagnostics.Stopwatch.StartNew();
         _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         _ws = new ClientWebSocket();
         _ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
-        await _ws.ConnectAsync(new Uri($"{Endpoint}?key={Uri.EscapeDataString(opt.ApiKey)}"), _cts.Token).ConfigureAwait(false);
+        string targetUri;
+        if (useRelay)
+        {
+            var wsBase = opt.RelayUrl!.Trim().TrimEnd('/').Replace("https://", "wss://", StringComparison.OrdinalIgnoreCase).Replace("http://", "ws://", StringComparison.OrdinalIgnoreCase);
+            targetUri = $"{wsBase}/ws/gemini?token={Uri.EscapeDataString(opt.RelayToken ?? "")}";
+        }
+        else
+        {
+            targetUri = $"{Endpoint}?key={Uri.EscapeDataString(opt.ApiKey)}";
+        }
+        await _ws.ConnectAsync(new Uri(targetUri), _cts.Token).ConfigureAwait(false);
         _recvLoop = Task.Run(() => ReceiveLoopAsync(_cts.Token));
         await SendJsonAsync(BuildSetup(opt)).ConfigureAwait(false);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
