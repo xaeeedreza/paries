@@ -36,10 +36,13 @@ jobs:
           Copy-Item dist/win-user/Paries.exe "out/Paries-$tag-windows-x64-user.exe" -Force
           Compress-Archive -Path dist/win-user/* -DestinationPath "out/Paries-$tag-windows-x64-user.zip" -Force
 
-          dotnet publish windows/src/App/GeminiLive.App.csproj -c Release -r win-x64 --self-contained true -p:PariesEdition=owner -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/win-owner
-          Copy-Item windows/blender_bridge/paries_bridge_autostart.py dist/win-owner/paries_bridge_autostart.py -Force
-          Copy-Item dist/win-owner/Paries.exe "out/Paries-$tag-windows-x64-owner.exe" -Force
-          Compress-Archive -Path dist/win-owner/* -DestinationPath "out/Paries-$tag-windows-x64-owner.zip" -Force
+          # Only build OWNER binaries in private repo runs (never expose owner artifacts publicly!)
+          if ("${{ github.repository }}" -eq "xaeeedreza/paries-owner-releases") {
+            dotnet publish windows/src/App/GeminiLive.App.csproj -c Release -r win-x64 --self-contained true -p:PariesEdition=owner -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/win-owner
+            Copy-Item windows/blender_bridge/paries_bridge_autostart.py dist/win-owner/paries_bridge_autostart.py -Force
+            Copy-Item dist/win-owner/Paries.exe "out/Paries-$tag-windows-x64-owner.exe" -Force
+            Compress-Archive -Path dist/win-owner/* -DestinationPath "out/Paries-$tag-windows-x64-owner.zip" -Force
+          }
 
           Get-ChildItem out | Format-Table Name, Length -AutoSize
 
@@ -69,18 +72,26 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
-      - name: Build Android Release APKs (User + Owner Editions)
+      - name: Build Android Release APKs (User public / Owner private-only)
         working-directory: android
-        run: gradle --no-daemon assembleUserRelease assembleOwnerRelease
+        run: |
+          if [ "${{ github.repository }}" = "xaeeedreza/paries-owner-releases" ]; then
+            gradle --no-daemon assembleOwnerRelease
+          else
+            gradle --no-daemon assembleUserRelease
+          fi
 
       - name: Package APK Artifacts
         run: |
           TAG="${{ github.event.inputs.release_tag }}"
           if [ -z "$TAG" ] && [ "${{ github.ref_type }}" = "tag" ]; then TAG="${{ github.ref_name }}"; fi
-          if [ -z "$TAG" ]; then TAG="v5.1.0"; fi
+          if [ -z "$TAG" ]; then TAG="v5.2.0"; fi
           mkdir -p out
-          cp android/app/build/outputs/apk/user/release/app-user-release.apk "out/Paries-${TAG}-android-user.apk"
-          cp android/app/build/outputs/apk/owner/release/app-owner-release.apk "out/Paries-${TAG}-android-owner.apk"
+          if [ "${{ github.repository }}" = "xaeeedreza/paries-owner-releases" ]; then
+            cp android/app/build/outputs/apk/owner/release/app-owner-release.apk "out/Paries-${TAG}-android-owner.apk"
+          else
+            cp android/app/build/outputs/apk/user/release/app-user-release.apk "out/Paries-${TAG}-android-user.apk"
+          fi
           ls -lh out/
 
       - uses: actions/upload-artifact@v4
@@ -91,6 +102,7 @@ jobs:
 
   build-linux:
     name: Build Linux (x64 Avalonia .NET 10)
+    if: github.repository != 'xaeeedreza/paries-owner-releases'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -122,6 +134,7 @@ jobs:
 
   build-apple:
     name: Build macOS (Universal) & iOS (IPA) on Intel Mac
+    if: github.repository != 'xaeeedreza/paries-owner-releases'
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
@@ -194,7 +207,13 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     needs: [build-windows, build-android, build-linux, build-apple]
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: |
+      always() &&
+      (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') &&
+      needs.build-windows.result == 'success' &&
+      needs.build-android.result == 'success' &&
+      (needs.build-linux.result == 'success' || needs.build-linux.result == 'skipped') &&
+      (needs.build-apple.result == 'success' || needs.build-apple.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -205,6 +224,10 @@ jobs:
         run: |
           mkdir -p release_assets
           find artifacts -type f -exec cp {} release_assets/ \;
+          # Hard guarantee: NEVER allow any *owner* artifact into the public repo release!
+          if [ "${{ github.repository }}" != "xaeeedreza/paries-owner-releases" ]; then
+            rm -f release_assets/*owner*
+          fi
           (cd release_assets && sha256sum * > SHA256SUMS.txt)
           ls -lh release_assets/
           cat release_assets/SHA256SUMS.txt
@@ -217,26 +240,22 @@ jobs:
           if [ -z "$TAG" ] && [ "${{ github.ref_type }}" = "tag" ]; then TAG="${{ github.ref_name }}"; fi
           if [ -z "$TAG" ]; then TAG="v4.0.0"; fi
           cat <<'EOF' > RELEASE_NOTES.md
-          # Paries · پریس __TAG__ — Quad-Edition Suite (User + Owner · Win / Android / Linux / macOS / iOS)
+          # Paries · پریس __TAG__ — Public USER Suite (Win / Android / Linux / macOS / iOS)
 
           ## تغییرات کلیدی در __TAG__
-          - **رفع قطعی مشکل صدای ضعیف تماس اندروید (`AudioEngine.kt`):** خروجی تماس در حالت `MODE_IN_COMMUNICATION` قبلاً روی گوشی‌کوچک (`Earpiece`) می‌رفت؛ در `__TAG__` خروجی به شکل هوشمند روی **اسپیکر اصلی (`TYPE_BUILTIN_SPEAKER`)** یا هندزفری متصل هدایت می‌شود + کلید تغییر اسپیکر و **تقویت هوشمند حجم صدا (`1.0x–2.2x` Soft-Limiter)**.
-          - **پشتیبانی کامل از Claude (Anthropic) API در همه ۵ پلتفرم + کلودفلر Relay (`/claude/*`):** کلید `sk-ant-...`، انتخاب مدل (`claude-sonnet-4-5`, `claude-opus-4-5`, `claude-haiku-4-5`)، چت، استودیو کد، مهارت‌ها (`Skills`) و ابزار صوتی `ask_claude`.
-          - **نسخه مالک (`OWNER`) مستقل برای ویندوز و اندروید:** بیلدهای جداگانه `Paries-__TAG__-windows-x64-owner.exe/.zip` و `Paries-__TAG__-android-owner.apk` با نشان طلایی، بدون قفل آزمایشی، همراه با کنترل کامل لایسنس‌ها و صندوق پیام‌های خرید + استودیو کدنویسی کامل.
-          - **استودیو کدنویسی پیشرفته (اندروید و ویندوز):** تولید کد چندمدله (`Claude` / `Gemini` / `OpenAI`)، سیستم **Skills & Plugins (Webhook/MCP HTTP)**، رابط شبکه‌های اجتماعی، پل مستقیم **GitHub & Cloudflare**، و **پیش‌نمایش تعاملی تمام‌دسترسی WebView در اندروید** (تمام‌صفحه، نوار آدرس، برگشت/جلو، ریلود، حالت موبایل/دسکتاپ، زوم، `alert`/`confirm`/`prompt`، آپلود فایل، کنسول زنده).
-          - **قفل آزمایشی ۱۴ ساعته سروری برای نسخه‌های `USER` + پیام مستقیم به مالک:** بر مبنای زمان UTC سرور (`Cloudflare Worker KV`)؛ غیرقابل‌دورزدن با تغییر ساعت گوشی؛ قابلیت قفل/تأیید/تمدید/قفل همه نسخه‌های قبلی از داخل پنل مالک + فرم «ارسال پیام به مالک برای خرید/تمدید».
+          - **مدل‌های جدید Gemini 4 روی همه پلتفرم‌ها:** افزودن `gemini-4-helium`، `gemini-4-neon`، `gemini-4-carbon`، `gemini-4-hydrogen`، `gemini-3.8-flash` و `gemini-3.1-pro-preview` به‌همراه **انتخاب مدل پاسخ صوتی زنده** (`gemini-4-live`, `gemini-3.8-live-extended-thinking`, `gemini-3.8-live`, `gemini-2.5-flash-native-audio-preview-12-2025`) و عمق تفکر (`minimal|low|medium|high`).
+          - **کدنویسی جریانی فوق‌سریع (`SSE Streaming`) + پیش‌نمایش زنده داخلی (`WebView2`):** رفع مشکل کد ننوشتن در ویندوز و کندی در گوشی؛ استریم کد همزمان با تولید (`< 1s` اولین توکن) + **View داخلی Chromium در ویندوز** + **WebView تمام‌دسترسی تمام‌صفحه در اندروید**.
+          - **چندگفت‌وگویی (`New Conversation`) در خانه و استودیو:** ساخت، جابه‌جایی و حفظ مستقل تاریخچه و کد در هر گفت‌وگو + **تماس صوتی زنده داخل همان کانورسیشن**.
+          - **درک مستقیم صدا و تصویر (`Native Audio / Vision`) + رفع تأخیر و مشکل ارسال صدا:** دکمه `🎙 ویس مستقیم` (ارسال خام `audio/wav` بدون STT)، هدایت `Vision.cs` از طریق Cloudflare Relay (حذف تایم‌اوت ۲۸ ثانیه‌ای)، حذف سوکت اضافی STT روی Relay، کاهش دم ضد اکو برای پاسخ سریع‌تر و اصلاح صدای ضعیف تماس اندروید.
+          - **امنیت نسخه‌های مالک:** فایل‌های `OWNER` از این نسخه به بعد **کاملاً خصوصی** هستند و در ریلیز عمومی قرار نمی‌گیرند.
 
-          ## دانلود مستقیم (Assets)
-          - **Windows (USER):** `Paries-__TAG__-windows-x64-user.exe` / `.zip`
-          - **Windows (OWNER):** `Paries-__TAG__-windows-x64-owner.exe` / `.zip`
+          ## دانلود مستقیم (نسخه عمومی `USER`)
+          - **Windows (x64 USER):** `Paries-__TAG__-windows-x64-user.exe` / `.zip`
           - **Android (USER):** `Paries-__TAG__-android-user.apk`
-          - **Android (OWNER):** `Paries-__TAG__-android-owner.apk`
           - **Linux (x64):** `Paries-__TAG__-linux-x64.tar.gz`
           - **macOS (Universal):** `Paries-__TAG__-macos-universal.dmg` / `.zip`
           - **iOS (Unsigned IPA):** `Paries-__TAG__-ios-unsigned.ipa`
           - **Checksums:** `SHA256SUMS.txt`
-
-          > نکته امنیتی: هیچ کلید API یا `RELAY_TOKEN` در کدها و فایل‌های نصبی قرار ندارد. پنل مدیریت لایسنس‌ها، صندوق پیام‌ها، ناوگان و پروکسی Relay بدون `RELAY_TOKEN` اختصاصی مالک هیچ دسترسی نمی‌دهند.
           EOF
           sed -i "s/__TAG__/${TAG}/g" RELEASE_NOTES.md
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then

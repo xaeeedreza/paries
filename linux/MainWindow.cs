@@ -25,7 +25,7 @@ public sealed class MainWindow : Window
 
     public MainWindow()
     {
-        Title = "Paries · پریس Linux v5.1.1";
+        Title = "Paries · پریس Linux v5.2.0";
         Width = 520;
         Height = 760;
         Background = new SolidColorBrush(Color.Parse("#073168"));
@@ -107,7 +107,7 @@ public sealed class MainWindow : Window
         };
 
         var homePanel = new StackPanel { Spacing = 8, Margin = new Thickness(12) };
-        homePanel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { new TextBlock { Text = "پریس · Paries Linux v5.1.1", FontSize = 18, FontWeight = FontWeight.Bold, Foreground = Brushes.White }, _statusText } });
+        homePanel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { new TextBlock { Text = "پریس · Paries Linux v5.2.0", FontSize = 18, FontWeight = FontWeight.Bold, Foreground = Brushes.White }, _statusText } });
         homePanel.Children.Add(new TextBlock { Text = $"ابزارهای شناسایی‌شده سیستم: {(string.IsNullOrEmpty(env.AvailableTools) ? "نصب xdotool/scrot/ffmpeg پیشنهاد می‌شود" : env.AvailableTools)}", FontSize = 11, Foreground = Brushes.LightCyan, TextWrapping = TextWrapping.Wrap });
         homePanel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { btnCall, btnShot, btnCam, btnAttach, btnImg } });
         homePanel.Children.Add(_chatLog);

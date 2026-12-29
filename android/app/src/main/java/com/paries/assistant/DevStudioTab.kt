@@ -23,6 +23,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,28 +51,35 @@ import androidx.compose.ui.window.DialogProperties
 fun DevCodeAndCloudSection(
     ctx: Context,
     vault: VaultStore,
-    mode: String // "code" | "cloud"
+    mode: String, // "code" | "cloud"
+    onToggleCall: () -> Unit = {}
 ) {
     if (mode == "code") {
+        val convStore = remember { ConversationStore(ctx) }
+        var studioThreads by remember { mutableStateOf(convStore.loadAll().filter { it.scope == "studio" }) }
+        var activeStudioId by remember { mutableStateOf(studioThreads.firstOrNull()?.id ?: "studio_default") }
         var studioPane by remember { mutableStateOf("ide") } // ide | skills | social
-        var lang by remember { mutableStateOf("HTML/CSS/JS") }
-        var model by remember { mutableStateOf(if (vault.claudeApiKey.isNotBlank()) vault.claudeModel else "gemini-3.8-flash") }
+        var lang by remember { mutableStateOf(studioThreads.firstOrNull()?.codeLang ?: "HTML/CSS/JS") }
+        var model by remember { mutableStateOf(vault.geminiModel.ifBlank { "gemini-4-neon" }) }
         var prompt by remember { mutableStateOf("") }
-        var filename by remember { mutableStateOf("index.html") }
+        var filename by remember { mutableStateOf(studioThreads.firstOrNull()?.filename ?: "index.html") }
         var code by remember {
             mutableStateOf(
+                studioThreads.firstOrNull()?.code?.takeIf { it.isNotBlank() } ?: (
                 "<!doctype html><html dir='rtl'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>" +
                     "<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at top,#0b4f9c,#04101f 70%);color:#e0f2fe;font-family:system-ui,sans-serif}" +
                     ".card{padding:28px;border-radius:24px;background:rgba(12,48,96,.55);border:1px solid rgba(0,229,255,.5);backdrop-filter:blur(16px);text-align:center;box-shadow:0 24px 60px rgba(0,0,0,.45)}" +
                     "button{margin-top:14px;padding:12px 24px;border-radius:14px;border:0;background:linear-gradient(90deg,#00e5ff,#22e58b);color:#041019;font-size:15px;font-weight:800;cursor:pointer}</style></head>" +
-                    "<body><div class='card'><h2>⚡ استودیو کد پریس v5.1.1</h2><p>پیش‌نمایش تعاملی کامل (WebView تمام‌صفحه + کنسول + زوم + دسکتاپ/موبایل)</p>" +
+                    "<body><div class='card'><h2>⚡ استودیو کد پریس v5.2.0</h2><p>استریم زنده کد (Gemini 4 / Claude Code speed) + پیش‌نمایش WebView تمام‌دسترسی</p>" +
                     "<button onclick=\"console.log('Paries Preview OK');alert('پیش‌نمایش تعاملی فعال است ✓')\">تست JS و Alert</button></div></body></html>"
+                )
             )
         }
+        val uiHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
         var showPreview by remember { mutableStateOf(true) }
         var fullscreenPreview by remember { mutableStateOf(false) }
         var busy by remember { mutableStateOf(false) }
-        var statusMsg by remember { mutableStateOf("آماده تولید کد با Gemini / Claude / OpenAI + WebView تمام‌دسترسی + Skills & Plugins!") }
+        var statusMsg by remember { mutableStateOf("آماده تولید جریانی کد (Helium / Neon / Carbon / Hydrogen / Claude / OpenAI) + WebView تمام‌دسترسی!") }
 
         // Full-access WebView state
         var previewUrl by remember { mutableStateOf("about:blank") }
@@ -100,18 +108,37 @@ fun DevCodeAndCloudSection(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        if (BuildConfig.IS_OWNER) "⚡ Paries IDE · مالک" else "⚡ Paries Code Studio",
+                        if (BuildConfig.IS_OWNER) "⚡ Paries IDE v5.2 · مالک" else "⚡ Paries Code Studio v5.2",
                         color = if (BuildConfig.IS_OWNER) Color(0xFFFFD166) else Color(0xFF00E5FF),
                         fontWeight = FontWeight.ExtraBold,
-                        fontSize = 12.5.sp,
+                        fontSize = 12.sp,
                         modifier = Modifier.weight(1f)
                     )
-                    Text(
-                        model.replace("claude-", "Claude ").replace("gemini-", "G ").replace("gpt-", "GPT "),
-                        color = Color(0xFFA5F3FC),
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace
-                    )
+                    DevChip("📞 تماس صوتی", Modifier.width(86.dp), active = PariesRuntimeState.connected.value) {
+                        PariesRuntimeState.activeThreadId.value = activeStudioId
+                        onToggleCall()
+                    }
+                }
+                // Studio Conversation Threads Strip
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                ) {
+                    DevChip("➕ جدید", Modifier.width(64.dp), active = true) {
+                        val t = convStore.create("studio")
+                        studioThreads = convStore.loadAll().filter { it.scope == "studio" }
+                        activeStudioId = t.id
+                        PariesRuntimeState.activeThreadId.value = t.id
+                        code = ""; filename = "index.html"; lang = "HTML/CSS/JS"
+                    }
+                    studioThreads.forEach { t ->
+                        DevChip(t.title.take(16), Modifier.widthIn(min = 68.dp, max = 120.dp), active = t.id == activeStudioId) {
+                            activeStudioId = t.id
+                            PariesRuntimeState.activeThreadId.value = t.id
+                            if (t.code.isNotBlank()) code = t.code
+                            lang = t.codeLang; filename = t.filename
+                        }
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
                     DevChip("💻 کد & Preview", Modifier.weight(1f), active = studioPane == "ide") { studioPane = "ide" }
@@ -279,11 +306,14 @@ fun DevCodeAndCloudSection(
             }
             Spacer(Modifier.height(5.dp))
             val models = listOf(
+                "gemini-4-helium" to "Helium",
+                "gemini-4-neon" to "Neon",
+                "gemini-4-carbon" to "Carbon",
+                "gemini-4-hydrogen" to "Hydrogen",
+                "gemini-3.8-flash" to "G 3.8 Flash",
+                "gemini-3.1-pro-preview" to "G 3.1 Pro",
                 "claude-sonnet-4-5" to "Claude Sonnet",
                 "claude-opus-4-5" to "Claude Opus",
-                "gemini-3.8-flash" to "Gemini 3.8",
-                "gemini-4-neon" to "Gemini Neon",
-                "gemini-4-carbon" to "Gemini Carbon",
                 "gpt-4o-mini" to "GPT-4o mini"
             )
             models.chunked(3).forEach { row ->
@@ -306,16 +336,30 @@ fun DevCodeAndCloudSection(
                 Button(
                     enabled = !busy && prompt.isNotBlank(),
                     onClick = {
-                        busy = true; statusMsg = "در حال تولید کد با $model (+ Skills فعال)..."
-                        CloudDevBridge.generateCode(vault, lang, model, prompt) { r ->
-                            busy = false
-                            if (r.ok) {
-                                code = r.text
-                                previewUrl = "about:blank"
-                                statusMsg = "✓ کد تولید شد (${r.data})!"
-                                if (lang == "HTML/CSS/JS") showPreview = true
-                            } else statusMsg = "⚠️ ${r.text}"
-                        }
+                        busy = true; statusMsg = "⚡ در حال استریم زنده کد با $model..."
+                        var lastPaint = 0L
+                        CloudDevBridge.generateCodeStream(
+                            vault, lang, model, prompt,
+                            onChunk = { partial ->
+                                val now = System.currentTimeMillis()
+                                if (now - lastPaint > 90L) {
+                                    lastPaint = now
+                                    uiHandler.post { code = partial }
+                                }
+                            },
+                            onDone = { r ->
+                                uiHandler.post {
+                                    busy = false
+                                    if (r.ok) {
+                                        code = r.text
+                                        convStore.updateCode(activeStudioId, r.text, lang, filename)
+                                        previewUrl = "about:blank"
+                                        statusMsg = "✓ کد با استریم زنده تولید شد (${r.data})!"
+                                        if (lang == "HTML/CSS/JS") showPreview = true
+                                    } else statusMsg = "⚠️ ${r.text}"
+                                }
+                            }
+                        )
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5FF), contentColor = Color(0xFF041019)),
                     modifier = Modifier.weight(1.3f)

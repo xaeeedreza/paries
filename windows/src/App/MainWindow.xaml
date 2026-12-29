@@ -55,7 +55,7 @@
                                 <Image Source="pack://application:,,,/Assets/paries_portrait.png" Stretch="UniformToFill"/>
                             </Border>
                             <Ellipse x:Name="LiveDot" Width="8" Height="8" Fill="{DynamicResource Muted}" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                            <TextBlock x:Name="IslandText" Text="پریس · v5.1.1" FontSize="11" FontWeight="Bold" VerticalAlignment="Center" MaxWidth="165" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock x:Name="IslandText" Text="پریس · v5.2.0" FontSize="11" FontWeight="Bold" VerticalAlignment="Center" MaxWidth="165" TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
                     </Border>
 
@@ -97,11 +97,17 @@
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
 
+                    <!-- Multi-Conversation Thread Strip (v5.2.0) -->
+                    <ScrollViewer Grid.Row="0" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled" Margin="0,0,0,4">
+                        <StackPanel x:Name="HomeThreadsPanel" Orientation="Horizontal"/>
+                    </ScrollViewer>
+
                     <!-- Voice Core Hero with Paries Liquid Glass Portrait -->
-                    <Border Grid.Row="0" Style="{StaticResource GlassCard}" Background="{DynamicResource SurfaceElev}" Padding="10,9" ClipToBounds="True">
+                    <Border Grid.Row="1" Style="{StaticResource GlassCard}" Background="{DynamicResource SurfaceElev}" Padding="10,9" ClipToBounds="True">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="74"/>
@@ -128,7 +134,7 @@
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" x:Name="HeroTitle" Text="پریس · Paries Live" FontSize="14" FontWeight="ExtraBold" TextTrimming="CharacterEllipsis"/>
-                                    <TextBlock Grid.Column="1" x:Name="LatencyText" Text="v5.1.1" FontSize="9.8" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" FlowDirection="LeftToRight" FontFamily="Consolas" Margin="6,0,0,0"/>
+                                    <TextBlock Grid.Column="1" x:Name="LatencyText" Text="v5.2.0" FontSize="9.8" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" FlowDirection="LeftToRight" FontFamily="Consolas" Margin="6,0,0,0"/>
                                 </Grid>
                                 <TextBlock x:Name="HeroSub" Text="دوکاناله · Live + Instant Interim" FontSize="10.5" Foreground="{DynamicResource Muted}" Margin="0,1,0,6"/>
 
@@ -164,7 +170,7 @@
                     </Border>
 
                     <!-- Ambient Radar -->
-                    <Border Grid.Row="1" Style="{StaticResource GlassCard}">
+                    <Border Grid.Row="2" Style="{StaticResource GlassCard}">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="92"/>
@@ -192,7 +198,7 @@
                     </Border>
 
                     <!-- Quick Tactile Tiles (Right-click = Context Menu) -->
-                    <Border Grid.Row="2" Style="{StaticResource GlassCard}">
+                    <Border Grid.Row="3" Style="{StaticResource GlassCard}">
                         <StackPanel>
                             <Grid Margin="0,0,0,4">
                                 <Grid.ColumnDefinitions>
@@ -207,7 +213,7 @@
                     </Border>
 
                     <!-- Live Feed + Multimodal Composer -->
-                    <Border Grid.Row="3" Style="{StaticResource GlassCard}" Margin="0,0,0,5">
+                    <Border Grid.Row="4" Style="{StaticResource GlassCard}" Margin="0,0,0,5">
                         <Grid>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
@@ -236,45 +242,65 @@
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <Button Grid.Column="0" Style="{StaticResource PillBtn}" Content="🖼️" Width="29" Padding="0,4" Margin="0,0,3,0" Click="AttachImg_Click" ToolTip="پیوست تصویر"/>
-                                <Button Grid.Column="1" Style="{StaticResource PillBtn}" Content="🎧" Width="29" Padding="0,4" Margin="0,0,3,0" Click="AttachAud_Click" ToolTip="پیوست صوت"/>
-                                <Button Grid.Column="2" Style="{StaticResource PillBtn}" Content="📎" Width="29" Padding="0,4" Margin="0,0,3,0" Click="AttachFile_Click" ToolTip="پیوست ویدیو، PDF یا فایل کد"/>
-                                <Button Grid.Column="3" Style="{StaticResource PillBtn}" Content="🎨" Width="29" Padding="0,4" Margin="0,0,3,0" Click="GenImageBtn_Click" ToolTip="ساخت تصویر از متن کادر"/>
-                                <TextBox x:Name="CmdBox" Grid.Column="4" Style="{StaticResource DarkBox}" KeyDown="CmdBox_KeyDown"/>
-                                <Button Grid.Column="5" Style="{StaticResource PrimaryBtn}" Content="ارسال" Padding="10,5" Margin="4,0,0,0" Click="SendBtn_Click"/>
+                                <Button x:Name="VoiceNoteBtn" Grid.Column="0" Style="{StaticResource PillBtn}" Content="🎙" Width="29" Padding="0,4" Margin="0,0,3,0" Click="VoiceNote_Click" ToolTip="ضبط و ارسال ویس مستقیم به AI (درک صوتی خام بدون STT)"/>
+                                <Button Grid.Column="1" Style="{StaticResource PillBtn}" Content="🖼️" Width="29" Padding="0,4" Margin="0,0,3,0" Click="AttachImg_Click" ToolTip="پیوست تصویر (درک مستقیم)"/>
+                                <Button Grid.Column="2" Style="{StaticResource PillBtn}" Content="🎧" Width="29" Padding="0,4" Margin="0,0,3,0" Click="AttachAud_Click" ToolTip="پیوست صوت"/>
+                                <Button Grid.Column="3" Style="{StaticResource PillBtn}" Content="📎" Width="29" Padding="0,4" Margin="0,0,3,0" Click="AttachFile_Click" ToolTip="پیوست ویدیو، PDF یا فایل کد"/>
+                                <Button Grid.Column="4" Style="{StaticResource PillBtn}" Content="🎨" Width="29" Padding="0,4" Margin="0,0,3,0" Click="GenImageBtn_Click" ToolTip="ساخت تصویر از متن کادر"/>
+                                <TextBox x:Name="CmdBox" Grid.Column="5" Style="{StaticResource DarkBox}" KeyDown="CmdBox_KeyDown"/>
+                                <Button Grid.Column="6" Style="{StaticResource PrimaryBtn}" Content="ارسال" Padding="10,5" Margin="4,0,0,0" Click="SendBtn_Click"/>
                             </Grid>
                         </Grid>
                     </Border>
                 </Grid>
 
-                <!-- TAB 2: CODE & CLOUD STUDIO (v5.1.1) -->
+                <!-- TAB 2: CODE & CLOUD STUDIO (v5.2.0 STREAMING + EMBEDDED VIEW) -->
                 <ScrollViewer x:Name="ViewStudio" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                     <StackPanel>
                         <Border Style="{StaticResource GlassCard}" Background="{DynamicResource SurfaceElev}">
                             <StackPanel>
-                                <TextBlock x:Name="StudioBanner" Text="⚡ Paries IDE Studio (Gemini · Claude · OpenAI)" FontSize="11.5" FontWeight="ExtraBold" Foreground="{DynamicResource Accent}" Margin="0,0,0,5"/>
-                                <UniformGrid Columns="3" Margin="0,0,0,4">
+                                <Grid Margin="0,0,0,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="StudioBanner" Grid.Column="0" Text="⚡ Paries IDE v5.2 (Streaming + Live View)" FontSize="11.2" FontWeight="ExtraBold" Foreground="{DynamicResource Accent}" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Style="{StaticResource PillBtn}" Content="📞 تماس صوتی" FontSize="9.5" Padding="7,2" Click="ConnectBtn_Click"/>
+                                </Grid>
+                                <!-- Studio Conversation Threads -->
+                                <ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled" Margin="0,0,0,5">
+                                    <StackPanel x:Name="StudioThreadsPanel" Orientation="Horizontal"/>
+                                </ScrollViewer>
+                                <UniformGrid Columns="3" Margin="0,0,0,3">
                                     <Button Style="{StaticResource PillBtn}" Content="HTML/CSS/JS" Tag="HTML/CSS/JS" Click="StudioLang_Click" Margin="1"/>
                                     <Button Style="{StaticResource PillBtn}" Content="Python" Tag="Python" Click="StudioLang_Click" Margin="1"/>
                                     <Button Style="{StaticResource PillBtn}" Content="C#/WPF" Tag="C#/WPF" Click="StudioLang_Click" Margin="1"/>
                                 </UniformGrid>
-                                <UniformGrid Columns="3" Margin="0,0,0,5">
+                                <UniformGrid Columns="3" Margin="0,0,0,4">
+                                    <Button Style="{StaticResource PillBtn}" Content="Helium" Tag="gemini-4-helium" Click="StudioModel_Click" Margin="1"/>
+                                    <Button Style="{StaticResource PillBtn}" Content="Neon" Tag="gemini-4-neon" Click="StudioModel_Click" Margin="1"/>
+                                    <Button Style="{StaticResource PillBtn}" Content="Carbon" Tag="gemini-4-carbon" Click="StudioModel_Click" Margin="1"/>
+                                    <Button Style="{StaticResource PillBtn}" Content="Hydrogen" Tag="gemini-4-hydrogen" Click="StudioModel_Click" Margin="1"/>
                                     <Button Style="{StaticResource PillBtn}" Content="Claude Sonnet" Tag="claude-sonnet-4-5" Click="StudioModel_Click" Margin="1"/>
-                                    <Button Style="{StaticResource PillBtn}" Content="Gemini 3.8" Tag="gemini-3.8-flash" Click="StudioModel_Click" Margin="1"/>
                                     <Button Style="{StaticResource PillBtn}" Content="GPT-4o mini" Tag="gpt-4o-mini" Click="StudioModel_Click" Margin="1"/>
                                 </UniformGrid>
-                                <TextBlock x:Name="StudioActiveInfo" Text="زبان: HTML/CSS/JS · مدل: claude-sonnet-4-5" FontSize="9.5" Foreground="{DynamicResource Muted}" Margin="0,0,0,4"/>
-                                <TextBox x:Name="StudioPromptBox" Style="{StaticResource DarkBox}" AcceptsReturn="True" TextWrapping="Wrap" Height="52" Margin="0,0,0,5" ToolTip="درخواست تولید کد..."/>
+                                <TextBlock x:Name="StudioActiveInfo" Text="زبان: HTML/CSS/JS · مدل: gemini-4-neon (Streaming)" FontSize="9.5" Foreground="{DynamicResource Muted}" Margin="0,0,0,4"/>
+                                <TextBox x:Name="StudioPromptBox" Style="{StaticResource DarkBox}" AcceptsReturn="True" TextWrapping="Wrap" Height="48" Margin="0,0,0,5" ToolTip="درخواست تولید کد..."/>
                                 <UniformGrid Columns="3">
-                                    <Button Style="{StaticResource PrimaryBtn}" Content="⚡ تولید کد" Click="StudioGen_Click" Margin="1"/>
-                                    <Button Style="{StaticResource PillBtn}" Content="👁 پیش‌نمایش زنده" Click="StudioPreview_Click" Margin="1"/>
-                                    <Button Style="{StaticResource PillBtn}" Content="💾 ذخیره فایل" Click="StudioSave_Click" Margin="1"/>
+                                    <Button Style="{StaticResource PrimaryBtn}" Content="⚡ استریم کد" Click="StudioGen_Click" Margin="1"/>
+                                    <Button Style="{StaticResource PillBtn}" Content="👁 View داخلی" Click="StudioInlineView_Click" Margin="1"/>
+                                    <Button Style="{StaticResource PillBtn}" Content="⛶ پنجره / 💾" Click="StudioPreview_Click" Margin="1"/>
                                 </UniformGrid>
-                                <TextBox x:Name="StudioCodeBox" Style="{StaticResource DarkBox}" FlowDirection="LeftToRight" FontFamily="Consolas" FontSize="10.2" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" Height="155" Margin="0,6,0,4"/>
-                                <TextBlock x:Name="StudioStatusText" Text="آماده کدنویسی چندمدله، پیش‌نمایش زنده مرورگر/App و اتصال Skills/GitHub/Cloudflare." FontSize="9.6" Foreground="{DynamicResource Accent2}" TextWrapping="Wrap"/>
+                                <TextBox x:Name="StudioCodeBox" Style="{StaticResource DarkBox}" FlowDirection="LeftToRight" FontFamily="Consolas" FontSize="10.2" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" Height="140" Margin="0,6,0,4"/>
+                                <!-- Embedded Live WebView2 Chromium Preview Container -->
+                                <Border x:Name="StudioPreviewHost" Visibility="Visible" Height="215" CornerRadius="10" Background="#04101E" BorderBrush="{DynamicResource StrokeStrong}" BorderThickness="1" Margin="0,2,0,4" ClipToBounds="True">
+                                    <TextBlock x:Name="StudioPreviewPlaceholder" Text="پیش‌نمایش زنده داخلی (WebView2) — روی «👁 View داخلی» یا «⚡ استریم کد» بزنید." FontSize="10" Foreground="{DynamicResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" Margin="10"/>
+                                </Border>
+                                <TextBlock x:Name="StudioStatusText" Text="آماده استریم سریع کد (Gemini 4 / Claude Code speed) + پیش‌نمایش زنده داخلی!" FontSize="9.6" Foreground="{DynamicResource Accent2}" TextWrapping="Wrap"/>
                             </StackPanel>
                         </Border>
 
@@ -501,6 +527,34 @@
                                     <Button Style="{StaticResource PillBtn}" Content="GPT" Margin="1,0" Tag="openai" Click="Provider_Click"/>
                                 </UniformGrid>
                                 <TextBlock x:Name="ProviderStatusText" Text="موتور فعال: خودکار" FontSize="9.5" Foreground="{DynamicResource Accent}" Margin="2,4,0,0"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource GlassCard}">
+                            <StackPanel>
+                                <TextBlock Text="🌌 مدل‌های جدید Gemini 4 (Helium / Neon / Carbon / Hydrogen)" FontSize="10.8" FontWeight="Bold" Margin="0,0,0,4"/>
+                                <UniformGrid Columns="3" Margin="0,0,0,4">
+                                    <Button Style="{StaticResource PillBtn}" Content="Helium" Margin="1" Tag="gemini-4-helium" Click="GeminiModel_Click"/>
+                                    <Button Style="{StaticResource PillBtn}" Content="Neon" Margin="1" Tag="gemini-4-neon" Click="GeminiModel_Click"/>
+                                    <Button Style="{StaticResource PillBtn}" Content="Carbon" Margin="1" Tag="gemini-4-carbon" Click="GeminiModel_Click"/>
+                                    <Button Style="{StaticResource PillBtn}" Content="Hydrogen" Margin="1" Tag="gemini-4-hydrogen" Click="GeminiModel_Click"/>
+                                    <Button Style="{StaticResource PillBtn}" Content="3.8 Flash" Margin="1" Tag="gemini-3.8-flash" Click="GeminiModel_Click"/>
+                                    <Button Style="{StaticResource PillBtn}" Content="3.1 Pro" Margin="1" Tag="gemini-3.1-pro-preview" Click="GeminiModel_Click"/>
+                                </UniformGrid>
+                                <TextBlock Text="🎙️ مدل تماس صوتی زنده (Live Voice Model):" FontSize="10" Foreground="{DynamicResource Muted}" Margin="0,2,0,3"/>
+                                <UniformGrid Columns="2" Margin="0,0,0,4">
+                                    <Button Style="{StaticResource PillBtn}" Content="G4 Live (سریع)" Margin="1" Tag="gemini-4-live" Click="VoiceModel_Click"/>
+                                    <Button Style="{StaticResource PillBtn}" Content="3.8 Extended Think" Margin="1" Tag="gemini-3.8-live-extended-thinking" Click="VoiceModel_Click"/>
+                                    <Button Style="{StaticResource PillBtn}" Content="3.8 Live" Margin="1" Tag="gemini-3.8-live" Click="VoiceModel_Click"/>
+                                    <Button Style="{StaticResource PillBtn}" Content="2.5 Native Audio" Margin="1" Tag="gemini-2.5-flash-native-audio-preview-12-2025" Click="VoiceModel_Click"/>
+                                </UniformGrid>
+                                <UniformGrid Columns="4">
+                                    <Button Style="{StaticResource PillBtn}" Content="حداقل" Margin="1" Tag="minimal" Click="ThinkingLevel_Click"/>
+                                    <Button Style="{StaticResource PillBtn}" Content="کم" Margin="1" Tag="low" Click="ThinkingLevel_Click"/>
+                                    <Button Style="{StaticResource PillBtn}" Content="متوسط" Margin="1" Tag="medium" Click="ThinkingLevel_Click"/>
+                                    <Button Style="{StaticResource PillBtn}" Content="عمیق Pro" Margin="1" Tag="high" Click="ThinkingLevel_Click"/>
+                                </UniformGrid>
+                                <TextBlock x:Name="GeminiModelStatusText" Text="مدل فعال: gemini-4-neon · صوت: gemini-4-live" FontSize="9.5" Foreground="{DynamicResource Accent}" Margin="2,4,0,0" TextWrapping="Wrap"/>
                             </StackPanel>
                         </Border>
 

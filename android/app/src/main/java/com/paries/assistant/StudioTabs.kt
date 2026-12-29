@@ -32,6 +32,7 @@ fun StudioTab(
     ctx: Context,
     vault: VaultStore,
     activeVoice: String,
+    onToggleCall: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var prompt by remember { mutableStateOf("") }
@@ -68,7 +69,7 @@ fun StudioTab(
         }
 
         if (subTab == "code" || subTab == "cloud") {
-            DevCodeAndCloudSection(ctx = ctx, vault = vault, mode = subTab)
+            DevCodeAndCloudSection(ctx = ctx, vault = vault, mode = subTab, onToggleCall = onToggleCall)
             Spacer(Modifier.height(14.dp))
             return@Column
         }

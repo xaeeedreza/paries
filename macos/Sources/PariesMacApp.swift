@@ -8,7 +8,7 @@ struct PariesMacApp: App {
     @State private var orbController: FloatingOrbPanelController?
 
     var body: some Scene {
-        WindowGroup("Paries · پریس v5.1.1") {
+        WindowGroup("Paries · پریس v5.2.0") {
             PariesMacMainView(live: live, onHideOrb: { orbController?.hide() }, onShowOrb: { orbController?.show() })
                 .environment(\.layoutDirection, .rightToLeft)
                 .frame(minWidth: 460, minHeight: 680)
@@ -22,7 +22,7 @@ struct PariesMacApp: App {
         .windowStyle(.hiddenTitleBar)
 
         MenuBarExtra("Paries", systemImage: "waveform.circle.fill") {
-            Text("پریس v5.1.1 · \(live.statusLabel)")
+            Text("پریس v5.2.0 · \(live.statusLabel)")
             Button(live.connected || live.connState == "connecting" ? "قطع تماس" : "شروع تماس") {
                 if live.connected || live.connState == "connecting" { live.disconnect() } else { live.connect() }
             }
@@ -124,7 +124,7 @@ struct PariesMacMainView: View {
             LinearGradient(colors: [Color(red: 0.04, green: 0.24, blue: 0.52), Color(red: 0.02, green: 0.13, blue: 0.30)], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
             VStack(spacing: 10) {
                 HStack {
-                    Text("پریس · macOS v5.1.1").font(.headline).foregroundStyle(.white)
+                    Text("پریس · macOS v5.2.0").font(.headline).foregroundStyle(.white)
                     Spacer()
                     Circle().fill(live.connState == "connected" ? Color.green : live.connState == "connecting" ? Color.orange : live.connState == "error" ? Color.red : Color.gray).frame(width: 8, height: 8)
                     Text(live.statusLabel).font(.caption).foregroundStyle(.cyan).lineLimit(1)

@@ -39,7 +39,8 @@ class AudioEngine(
     @Volatile var loudspeakerOn: Boolean = true
     @Volatile var volumeGain: Float = 1.35f
     @Volatile var highPingJitterMode: Boolean = false
-    @Volatile var strictEchoCancel: Boolean = true
+    @Volatile var strictEchoCancel: Boolean = false
+    @Volatile var micFramesSent: Long = 0L
     @Volatile private var running = false
 
     // Exact playout tracking (prevents self-hearing during jitter-buffered playback!)
@@ -61,15 +62,12 @@ class AudioEngine(
     private var ns: NoiseSuppressor? = null
     private var agc: AutomaticGainControl? = null
 
-    /** True while speaker hardware/queue still has unplayed audio OR within room-reverb tail window. */
+    /** True while speaker queue/playout window is genuinely active (NEVER locked by stale Android 8 playbackHeadPosition!). */
     val isSpeakerActivelyEmitting: Boolean
         get() {
             if (speakerMuted || !running) return false
             val now = System.currentTimeMillis()
-            if (spkQueue.isNotEmpty() || now < estimatedPlayoutEndMs) return true
-            val head = try { track?.playbackHeadPosition?.toLong()?.and(0xFFFFFFFFL) ?: totalFramesWritten } catch (_: Throwable) { totalFramesWritten }
-            val unplayedFrames = totalFramesWritten - head
-            return unplayedFrames > 480L // >20ms still in AudioTrack hardware ring
+            return spkQueue.isNotEmpty() || now < estimatedPlayoutEndMs
         }
 
     val isInEchoTail: Boolean
@@ -80,7 +78,7 @@ class AudioEngine(
                 lastPlayoutActiveMs = now
                 return true
             }
-            val tailMs = if (strictEchoCancel) 650L else 420L
+            val tailMs = if (strictEchoCancel) 460L else 220L
             return (now - lastPlayoutActiveMs) < tailMs
         }
 
@@ -207,21 +205,23 @@ class AudioEngine(
                     val threshold = if (strictEchoCancel) max(0.22f, recentSpkRms * 1.15f)
                     else max(0.11f, recentSpkRms * 0.72f)
                     val looksLikeSpeech = zcr in 0.02f..0.38f
-                    if (micRms >= threshold && looksLikeSpeech && !strictEchoCancel) {
+                    if (micRms >= threshold && looksLikeSpeech) {
                         consecutiveBargeFrames++
-                        if (consecutiveBargeFrames >= 3) {
-                            // Genuine human barge-in (~180ms sustained loud speech)
+                        if (consecutiveBargeFrames >= (if (strictEchoCancel) 3 else 2)) {
+                            micFramesSent++
                             onMicChunk(chunk)
                         }
                     } else {
                         consecutiveBargeFrames = 0
-                        // Drop echo frame completely (prevents Gemini hearing its own voice!)
                     }
                 } else {
                     consecutiveBargeFrames = 0
                     recentSpkRms *= 0.7f
-                    // Gentle noise floor cut to stop dead fan/hiss noise from triggering ghost turns
-                    if (micRms >= 0.004f) onMicChunk(chunk)
+                    // Lower noise gate so quiet speech & Android 8 mics ALWAYS transmit cleanly
+                    if (micRms >= 0.0018f) {
+                        micFramesSent++
+                        onMicChunk(chunk)
+                    }
                 }
             }
         }
@@ -232,7 +232,7 @@ class AudioEngine(
         val outPcm = if (g > 1.02f) applySoftGain(pcm, g) else pcm
         val now = System.currentTimeMillis()
         val durationMs = (outPcm.size * 1000L) / 48_000L // 24kHz * 2 bytes
-        estimatedPlayoutEndMs = max(now, estimatedPlayoutEndMs) + durationMs
+        estimatedPlayoutEndMs = minOf(max(now, estimatedPlayoutEndMs) + durationMs, now + 2200L)
         lastPlayoutActiveMs = estimatedPlayoutEndMs
         val rms = computeRms(outPcm)
         recentSpkRms = max(rms, recentSpkRms * 0.85f)
@@ -324,7 +324,7 @@ class AudioEngine(
         if (speakerMuted || !running || pcm.isEmpty()) return
         val now = System.currentTimeMillis()
         val durationMs = (pcm.size * 1000L) / 48_000L
-        estimatedPlayoutEndMs = max(now, estimatedPlayoutEndMs) + durationMs
+        estimatedPlayoutEndMs = minOf(max(now, estimatedPlayoutEndMs) + durationMs, now + 2200L)
         lastPlayoutActiveMs = estimatedPlayoutEndMs
         if (!spkQueue.offer(pcm)) {
             spkQueue.poll()

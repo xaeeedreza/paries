@@ -135,11 +135,11 @@ public static class MediaAiService
         return new MediaResult(true, txt, $"Claude · {model}");
     }
 
-    public static async Task<MediaResult> AnalyzeMediaAsync(string prompt, string? filePath, string provider = "auto", CancellationToken ct = default)
+    public static async Task<MediaResult> AnalyzeMediaAsync(string prompt, string? filePath, string provider = "auto", AppSettings? settings = null, byte[]? rawBytes = null, string? rawMime = null, CancellationToken ct = default)
     {
-        byte[]? bytes = null;
-        string? mime = null, fileText = null;
-        if (!string.IsNullOrWhiteSpace(filePath) && File.Exists(filePath))
+        byte[]? bytes = rawBytes;
+        string? mime = rawMime, fileText = null;
+        if (bytes == null && !string.IsNullOrWhiteSpace(filePath) && File.Exists(filePath))
         {
             mime = GuessMime(filePath);
             if (IsTextOrCodeFile(filePath)) fileText = await File.ReadAllTextAsync(filePath, ct).ConfigureAwait(false);
@@ -148,34 +148,45 @@ public static class MediaAiService
                 return new MediaResult(false, "", provider, Error: $"حجم فایل زیاد است ({bytes.Length / (1024 * 1024)}MB > 18MB).");
         }
 
+        bool useRelay = settings != null && settings.UseRelay && !string.IsNullOrWhiteSpace(settings.RelayUrl);
         var gemKey = ConfigStore.GetApiKey();
         var oaiKey = ConfigStore.GetOpenAiKey();
         var claudeKey = ConfigStore.GetClaudeKey();
-        if (provider == "claude" && claudeKey.Length > 0)
-            return await AskClaudeAsync(null, prompt, bytes != null ? Convert.ToBase64String(bytes) : null, mime, fileText, "claude-sonnet-4-5", ct).ConfigureAwait(false);
-        bool wantsOpenAi = (provider == "openai" && oaiKey.Length > 0) || (provider == "auto" && gemKey.Length == 0 && oaiKey.Length > 0);
-        if (wantsOpenAi && (mime == null || mime.StartsWith("image/") || fileText != null))
-            return await AskOpenAiAsync(prompt, bytes != null ? Convert.ToBase64String(bytes) : null, mime, fileText, "gpt-4o-mini", ct).ConfigureAwait(false);
+        if (provider == "claude" && (claudeKey.Length > 0 || useRelay))
+            return await AskClaudeAsync(settings, prompt, bytes != null ? Convert.ToBase64String(bytes) : null, mime, fileText, settings?.ClaudeModel ?? "claude-sonnet-4-5", ct).ConfigureAwait(false);
 
-        if (string.IsNullOrWhiteSpace(gemKey))
-            return new MediaResult(false, "", "Gemini", Error: "کلید Gemini تنظیم نشده است.");
+        // Native audio/video/camera frames ALWAYS route directly to Gemini multimodal (NOT STT text!)
+        bool isNativeAudioOrVideo = mime != null && (mime.StartsWith("audio/", StringComparison.OrdinalIgnoreCase) || mime.StartsWith("video/", StringComparison.OrdinalIgnoreCase));
+        if (!isNativeAudioOrVideo)
+        {
+            bool wantsOpenAi = (provider == "openai" && oaiKey.Length > 0) || (provider == "auto" && !useRelay && gemKey.Length == 0 && oaiKey.Length > 0);
+            if (wantsOpenAi && (mime == null || mime.StartsWith("image/") || fileText != null))
+                return await AskOpenAiAsync(prompt, bytes != null ? Convert.ToBase64String(bytes) : null, mime, fileText, "gpt-4o-mini", ct).ConfigureAwait(false);
+        }
+
+        if (!useRelay && string.IsNullOrWhiteSpace(gemKey))
+            return new MediaResult(false, "", "Gemini", Error: "کلید Gemini یا Cloudflare Relay تنظیم نشده است.");
 
         var parts = new JsonArray();
         if (fileText != null)
             parts.Add(new JsonObject { ["text"] = $"File ({Path.GetFileName(filePath)}):\n```\n{(fileText.Length > 32000 ? fileText[..32000] : fileText)}\n```" });
         else if (bytes != null && mime != null)
             parts.Add(new JsonObject { ["inlineData"] = new JsonObject { ["mimeType"] = mime, ["data"] = Convert.ToBase64String(bytes) } });
-        parts.Add(new JsonObject { ["text"] = string.IsNullOrWhiteSpace(prompt) ? "این فایل/رسانه را دقیق و به فارسی تحلیل کن." : prompt });
+        parts.Add(new JsonObject { ["text"] = string.IsNullOrWhiteSpace(prompt) ? "این صدا/تصویر/فایل را مستقیماً درک و دقیق به فارسی تحلیل کن." : prompt });
 
         var body = new JsonObject { ["contents"] = new JsonArray { new JsonObject { ["parts"] = parts } } };
+        var pref = string.IsNullOrWhiteSpace(settings?.GeminiModel) ? "gemini-4-neon" : settings!.GeminiModel;
         string lastErr = "";
-        foreach (var model in new[] { "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash" })
+        foreach (var model in new[] { pref, "gemini-4-helium", "gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash" }.Distinct())
         {
-            using var req = new HttpRequestMessage(HttpMethod.Post, $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent")
+            var url = useRelay
+                ? $"{settings!.RelayUrl.Trim().TrimEnd('/')}/gemini/v1beta/models/{model}:generateContent"
+                : $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent";
+            using var req = new HttpRequestMessage(HttpMethod.Post, url)
             {
                 Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json")
             };
-            req.Headers.Add("x-goog-api-key", gemKey);
+            req.Headers.Add(useRelay ? "X-Paries-Token" : "x-goog-api-key", useRelay ? ConfigStore.GetRelayToken() : gemKey);
             try
             {
                 using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);

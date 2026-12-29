@@ -24,6 +24,8 @@ public sealed class AppSettings
     public bool KeepAliveInBackground { get; set; } = true;
     public double OrbOpacity { get; set; } = 0.94;
     public string AiProvider { get; set; } = "auto"; // auto | gemini | claude | openai
+    public string GeminiModel { get; set; } = "gemini-4-neon"; // gemini-4-helium | gemini-4-neon | gemini-4-carbon | gemini-4-hydrogen | gemini-3.8-flash | gemini-3.1-pro-preview
+    public string VoiceModel { get; set; } = "gemini-4-live";  // gemini-4-live | gemini-3.8-live-extended-thinking | gemini-3.8-live | gemini-2.5-flash-native-audio-preview-12-2025
     public string ClaudeModel { get; set; } = "claude-sonnet-4-5";
     public string VoiceEngine { get; set; } = "dual"; // dual | gemini | openai
     public bool UseRelay { get; set; } = false;

@@ -23,22 +23,32 @@ public static class CloudDevService
         return (m.Success ? m.Groups[1].Value : src).Trim();
     }
 
-    public static async Task<(bool Ok, string CodeOrError, string UsedModel)> GenerateCodeAsync(AppSettings s, string language, string model, string prompt)
+    private static string StripFenceLive(string src)
     {
-        var sys = $"You are an elite software architect inside Paries Windows Dev Studio. Output COMPLETE, runnable, production-grade {language} code inside ONE clean fenced code block. Zero ellipses or placeholders.{SkillsPluginsStore.BuildActiveSkillsPrompt()}";
+        var m = Regex.Match(src, @"```[a-zA-Z0-9#+_-]*\s*\n");
+        return m.Success ? src[(m.Index + m.Length)..].Replace("```", "").TrimStart() : src;
+    }
+
+    public static async Task<(bool Ok, string CodeOrError, string UsedModel)> GenerateCodeStreamAsync(
+        AppSettings s, string language, string model, string prompt, Action<string> onChunk)
+    {
+        var sys = $"You are an elite software architect (Gemini Code / Claude Code speed). Output COMPLETE, runnable, production-grade {language} code inside ONE clean fenced code block. Zero ellipses or placeholders.{SkillsPluginsStore.BuildActiveSkillsPrompt()}";
         bool useRelay = s.UseRelay && !string.IsNullOrWhiteSpace(s.RelayUrl);
         var relay = s.RelayUrl.Trim().TrimEnd('/');
+        string chosen = model;
+        if (chosen.StartsWith("claude-", StringComparison.OrdinalIgnoreCase) && !useRelay && string.IsNullOrWhiteSpace(ConfigStore.GetClaudeKey()))
+            chosen = string.IsNullOrWhiteSpace(s.GeminiModel) ? "gemini-4-neon" : s.GeminiModel;
 
-        if (model.StartsWith("claude-", StringComparison.OrdinalIgnoreCase))
+        // 1) Claude SSE Stream
+        if (chosen.StartsWith("claude-", StringComparison.OrdinalIgnoreCase))
         {
             var key = ConfigStore.GetClaudeKey();
-            if (!useRelay && string.IsNullOrWhiteSpace(key))
-                return (false, "کلید Claude (sk-ant-...) یا Cloudflare Relay لازم است.", model);
             var url = useRelay ? $"{relay}/claude/v1/messages" : "https://api.anthropic.com/v1/messages";
             var payload = new JsonObject
             {
-                ["model"] = model,
+                ["model"] = chosen,
                 ["max_tokens"] = 8192,
+                ["stream"] = true,
                 ["system"] = sys,
                 ["messages"] = new JsonArray { new JsonObject { ["role"] = "user", ["content"] = prompt } }
             };
@@ -46,26 +56,97 @@ public static class CloudDevService
             req.Headers.Add("anthropic-version", "2023-06-01");
             if (useRelay) req.Headers.Add("X-Paries-Token", ConfigStore.GetRelayToken());
             if (!string.IsNullOrWhiteSpace(key)) req.Headers.Add("x-api-key", key);
-            using var resp = await Http.SendAsync(req).ConfigureAwait(false);
-            var raw = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode) return (false, $"Claude HTTP {(int)resp.StatusCode}: {(raw.Length > 200 ? raw[..200] : raw)}", model);
-            var arr = JsonNode.Parse(raw)?["content"]?.AsArray();
-            var txt = arr == null ? "" : string.Join("\n", arr.Where(x => x?["type"]?.GetValue<string>() == "text").Select(x => x?["text"]?.GetValue<string>()));
-            return (true, StripFence(txt), model);
+            try
+            {
+                using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+                if (resp.IsSuccessStatusCode)
+                {
+                    var acc = new StringBuilder();
+                    await using var st = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false);
+                    using var sr = new StreamReader(st);
+                    while (!sr.EndOfStream)
+                    {
+                        var line = await sr.ReadLineAsync().ConfigureAwait(false);
+                        if (string.IsNullOrEmpty(line) || !line.StartsWith("data:", StringComparison.Ordinal)) continue;
+                        var data = line[5..].Trim();
+                        if (data == "[DONE]") break;
+                        try
+                        {
+                            var j = JsonNode.Parse(data);
+                            if (j?["type"]?.GetValue<string>() == "content_block_delta")
+                            {
+                                var dt = j["delta"]?["text"]?.GetValue<string>();
+                                if (!string.IsNullOrEmpty(dt)) { acc.Append(dt); onChunk(StripFenceLive(acc.ToString())); }
+                            }
+                        }
+                        catch { }
+                    }
+                    if (acc.Length > 0) return (true, StripFence(acc.ToString()), chosen);
+                }
+            }
+            catch { }
         }
 
-        if (model.StartsWith("gpt-", StringComparison.OrdinalIgnoreCase))
+        // 2) OpenAI SSE Stream
+        if (chosen.StartsWith("gpt-", StringComparison.OrdinalIgnoreCase))
         {
-            var res = await MediaAiService.AskOpenAiAsync($"{sys}\n\nUSER REQUEST:\n{prompt}", model: model).ConfigureAwait(false);
-            return res.Ok ? (true, StripFence(res.Text), model) : (false, res.Error ?? "OpenAI error", model);
+            var key = ConfigStore.GetOpenAiKey();
+            if (useRelay || !string.IsNullOrWhiteSpace(key))
+            {
+                var url = useRelay ? $"{relay}/openai/v1/chat/completions" : "https://api.openai.com/v1/chat/completions";
+                var payload = new JsonObject
+                {
+                    ["model"] = chosen,
+                    ["stream"] = true,
+                    ["messages"] = new JsonArray
+                    {
+                        new JsonObject { ["role"] = "system", ["content"] = sys },
+                        new JsonObject { ["role"] = "user", ["content"] = prompt }
+                    }
+                };
+                using var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json") };
+                if (useRelay) req.Headers.Add("X-Paries-Token", ConfigStore.GetRelayToken());
+                else req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+                try
+                {
+                    using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+                    if (resp.IsSuccessStatusCode)
+                    {
+                        var acc = new StringBuilder();
+                        await using var st = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false);
+                        using var sr = new StreamReader(st);
+                        while (!sr.EndOfStream)
+                        {
+                            var line = await sr.ReadLineAsync().ConfigureAwait(false);
+                            if (string.IsNullOrEmpty(line) || !line.StartsWith("data:", StringComparison.Ordinal)) continue;
+                            var data = line[5..].Trim();
+                            if (data == "[DONE]") break;
+                            try
+                            {
+                                var dt = JsonNode.Parse(data)?["choices"]?[0]?["delta"]?["content"]?.GetValue<string>();
+                                if (!string.IsNullOrEmpty(dt)) { acc.Append(dt); onChunk(StripFenceLive(acc.ToString())); }
+                            }
+                            catch { }
+                        }
+                        if (acc.Length > 0) return (true, StripFence(acc.ToString()), chosen);
+                    }
+                }
+                catch { }
+            }
         }
 
+        // 3) Gemini SSE Stream (Helium / Neon / Carbon / Hydrogen / 3.8 Flash / 3.1 Pro!)
         var gKey = ConfigStore.GetApiKey();
         if (!useRelay && string.IsNullOrWhiteSpace(gKey))
-            return (false, "کلید Gemini یا Cloudflare Relay لازم است.", model);
-        foreach (var cand in new[] { model, "gemini-3.8-flash", "gemini-3.5-flash" }.Distinct())
+            return (false, "کلید Gemini یا Cloudflare Relay تنظیم نشده است.", model);
+        var cands = new[] { chosen.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase) ? chosen : "gemini-4-neon",
+            "gemini-4-helium", "gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash" }.Distinct();
+        string lastErr = "تولید کد ناموفق بود.";
+        foreach (var cand in cands)
         {
-            var url = useRelay ? $"{relay}/gemini/v1beta/models/{cand}:generateContent" : $"https://generativelanguage.googleapis.com/v1beta/models/{cand}:generateContent";
+            var url = useRelay
+                ? $"{relay}/gemini/v1beta/models/{cand}:streamGenerateContent?alt=sse"
+                : $"https://generativelanguage.googleapis.com/v1beta/models/{cand}:streamGenerateContent?alt=sse";
             var payload = new JsonObject
             {
                 ["system_instruction"] = new JsonObject { ["parts"] = new JsonArray { new JsonObject { ["text"] = sys } } },
@@ -75,17 +156,43 @@ public static class CloudDevService
             req.Headers.Add(useRelay ? "X-Paries-Token" : "x-goog-api-key", useRelay ? ConfigStore.GetRelayToken() : gKey);
             try
             {
-                using var resp = await Http.SendAsync(req).ConfigureAwait(false);
-                var raw = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
-                if (!resp.IsSuccessStatusCode) continue;
-                var parts = JsonNode.Parse(raw)?["candidates"]?[0]?["content"]?["parts"]?.AsArray();
-                var txt = parts == null ? "" : string.Join("\n", parts.Select(p => p?["text"]?.GetValue<string>()).Where(t => !string.IsNullOrEmpty(t)));
-                if (txt.Length > 0) return (true, StripFence(txt), cand);
+                using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    var errBody = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    lastErr = $"HTTP {(int)resp.StatusCode} ({cand}): {(errBody.Length > 140 ? errBody[..140] : errBody)}";
+                    continue;
+                }
+                var acc = new StringBuilder();
+                await using var st = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false);
+                using var sr = new StreamReader(st);
+                while (!sr.EndOfStream)
+                {
+                    var line = await sr.ReadLineAsync().ConfigureAwait(false);
+                    if (string.IsNullOrEmpty(line) || !line.StartsWith("data:", StringComparison.Ordinal)) continue;
+                    var data = line[5..].Trim();
+                    if (data == "[DONE]" || data.Length == 0) continue;
+                    try
+                    {
+                        var parts = JsonNode.Parse(data)?["candidates"]?[0]?["content"]?["parts"]?.AsArray();
+                        if (parts == null) continue;
+                        foreach (var p in parts)
+                        {
+                            var t = p?["text"]?.GetValue<string>();
+                            if (!string.IsNullOrEmpty(t)) { acc.Append(t); onChunk(StripFenceLive(acc.ToString())); }
+                        }
+                    }
+                    catch { }
+                }
+                if (acc.Length > 0) return (true, StripFence(acc.ToString()), cand);
             }
-            catch { }
+            catch (Exception ex) { lastErr = $"{cand}: {ex.Message}"; }
         }
-        return (false, "تولید کد با Gemini ناموفق بود.", model);
+        return (false, lastErr, model);
     }
+
+    public static Task<(bool Ok, string CodeOrError, string UsedModel)> GenerateCodeAsync(AppSettings s, string language, string model, string prompt) =>
+        GenerateCodeStreamAsync(s, language, model, prompt, _ => { });
 
     private static HttpRequestMessage GhReq(HttpMethod m, string url, string token)
     {

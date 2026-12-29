@@ -43,27 +43,33 @@ object CloudDevBridge {
         return target.absolutePath
     }
 
-    // ---------------- Multi-Model Code Generation (Gemini / Claude / OpenAI) ----------------
-    fun generateCode(
+    // ---------------- Multi-Model Code Generation + REAL SSE STREAMING (v5.2.0) ----------------
+    fun generateCodeStream(
         vault: VaultStore,
         language: String,
         model: String,
         prompt: String,
+        onChunk: (String) -> Unit,
         onDone: (DevResult) -> Unit
     ) {
         Thread {
             val skills = SkillsPluginsStore.buildActiveSkillsPrompt(vault)
-            val sys = "You are an elite software architect inside Paries Dev Studio. Output COMPLETE, runnable, production-grade $language code inside ONE clean fenced code block. Zero ellipses or placeholders.$skills"
-            if (model.startsWith("claude-")) {
-                val relay = vault.relayUrl.trim().trimEnd('/')
-                val useRelay = vault.useRelay && relay.isNotEmpty()
-                if (!useRelay && vault.claudeApiKey.isBlank()) {
-                    onDone(DevResult(false, "برای مدل $model کلید Claude (sk-ant-...) یا Cloudflare Relay لازم است.")); return@Thread
-                }
+            val convCtx = ""
+            val sys = "You are an elite software architect (Gemini Code / Claude Code speed). Output COMPLETE, runnable, production-grade $language code inside ONE clean fenced code block. Zero ellipses or placeholders.$skills$convCtx"
+            val relay = vault.relayUrl.trim().trimEnd('/')
+            val useRelay = vault.useRelay && relay.isNotEmpty()
+            val chosen = if (model.startsWith("claude-") && !useRelay && vault.claudeApiKey.isBlank()) {
+                onChunk("")
+                "gemini-4-neon"
+            } else model
+
+            // 1) Claude SSE Stream
+            if (chosen.startsWith("claude-")) {
                 val url = if (useRelay) "$relay/claude/v1/messages" else "https://api.anthropic.com/v1/messages"
                 val body = JSONObject()
-                    .put("model", model)
+                    .put("model", chosen)
                     .put("max_tokens", 8192)
+                    .put("stream", true)
                     .put("system", sys)
                     .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
                 try {
@@ -71,55 +77,70 @@ object CloudDevBridge {
                     if (useRelay) rb.addHeader("X-Paries-Token", vault.relayToken.trim())
                     if (vault.claudeApiKey.isNotBlank()) rb.addHeader("x-api-key", vault.claudeApiKey.trim())
                     http.newCall(rb.post(body.toString().toRequestBody(jsonType)).build()).execute().use { r ->
-                        val raw = r.body?.string().orEmpty()
-                        if (!r.isSuccessful) { onDone(DevResult(false, "Claude HTTP ${r.code}: ${raw.take(180)}")); return@Thread }
-                        val arr = JSONObject(raw).optJSONArray("content") ?: JSONArray()
-                        val txt = (0 until arr.length()).mapNotNull {
-                            val o = arr.getJSONObject(it)
-                            if (o.optString("type") == "text") o.optString("text") else null
-                        }.joinToString("\n")
-                        onDone(DevResult(true, stripFence(txt), model))
+                        if (r.isSuccessful) {
+                            val acc = StringBuilder()
+                            r.body?.byteStream()?.bufferedReader(Charsets.UTF_8)?.useLines { lines ->
+                                lines.forEach { line ->
+                                    if (!line.startsWith("data:")) return@forEach
+                                    val data = line.removePrefix("data:").trim()
+                                    if (data == "[DONE]" || data.isEmpty()) return@forEach
+                                    try {
+                                        val j = JSONObject(data)
+                                        if (j.optString("type") == "content_block_delta") {
+                                            val dt = j.optJSONObject("delta")?.optString("text").orEmpty()
+                                            if (dt.isNotEmpty()) { acc.append(dt); onChunk(stripFenceLive(acc.toString())) }
+                                        }
+                                    } catch (_: Throwable) {}
+                                }
+                            }
+                            if (acc.isNotEmpty()) { onDone(DevResult(true, stripFence(acc.toString()), chosen)); return@Thread }
+                        }
                     }
-                } catch (t: Throwable) { onDone(DevResult(false, "خطای شبکه Claude: ${t.message}")) }
-                return@Thread
+                } catch (_: Throwable) {}
             }
-            val useOai = model.startsWith("gpt-")
-            if (useOai) {
-                val relay = vault.relayUrl.trim().trimEnd('/')
-                val useRelay = vault.useRelay && relay.isNotEmpty()
-                if (!useRelay && vault.openAiKey.isBlank()) {
-                    onDone(DevResult(false, "برای مدل $model کلید OpenAI یا Relay لازم است.")); return@Thread
-                }
+
+            // 2) OpenAI SSE Stream
+            if (chosen.startsWith("gpt-")) {
                 val url = if (useRelay) "$relay/openai/v1/chat/completions" else "https://api.openai.com/v1/chat/completions"
                 val hdr = if (useRelay) "X-Paries-Token" to vault.relayToken.trim() else "Authorization" to "Bearer ${vault.openAiKey.trim()}"
                 val body = JSONObject()
-                    .put("model", model)
-                    .put("messages", JSONArray()
-                        .put(JSONObject().put("role", "system").put("content", sys))
-                        .put(JSONObject().put("role", "user").put("content", prompt)))
+                    .put("model", chosen)
+                    .put("stream", true)
+                    .put("messages", JSONArray().put(JSONObject().put("role", "system").put("content", sys)).put(JSONObject().put("role", "user").put("content", prompt)))
                 try {
                     val req = Request.Builder().url(url).addHeader(hdr.first, hdr.second).post(body.toString().toRequestBody(jsonType)).build()
                     http.newCall(req).execute().use { r ->
-                        val raw = r.body?.string().orEmpty()
-                        if (!r.isSuccessful) { onDone(DevResult(false, "OpenAI HTTP ${r.code}: ${raw.take(180)}")); return@Thread }
-                        val txt = JSONObject(raw).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
-                        onDone(DevResult(true, stripFence(txt), txt))
+                        if (r.isSuccessful) {
+                            val acc = StringBuilder()
+                            r.body?.byteStream()?.bufferedReader(Charsets.UTF_8)?.useLines { lines ->
+                                lines.forEach { line ->
+                                    if (!line.startsWith("data:")) return@forEach
+                                    val data = line.removePrefix("data:").trim()
+                                    if (data == "[DONE]" || data.isEmpty()) return@forEach
+                                    try {
+                                        val dt = JSONObject(data).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta")?.optString("content").orEmpty()
+                                        if (dt.isNotEmpty()) { acc.append(dt); onChunk(stripFenceLive(acc.toString())) }
+                                    } catch (_: Throwable) {}
+                                }
+                            }
+                            if (acc.isNotEmpty()) { onDone(DevResult(true, stripFence(acc.toString()), chosen)); return@Thread }
+                        }
                     }
-                } catch (t: Throwable) { onDone(DevResult(false, "خطای شبکه: ${t.message}")) }
-                return@Thread
+                } catch (_: Throwable) {}
             }
 
-            // Gemini models (cascade cleanly across latest available models)
-            val relay = vault.relayUrl.trim().trimEnd('/')
-            val useRelay = vault.useRelay && relay.isNotEmpty()
+            // 3) Gemini SSE Stream (Helium / Neon / Carbon / Hydrogen / 3.8 Flash / 3.1 Pro!)
             if (!useRelay && vault.apiKey.isBlank()) {
                 onDone(DevResult(false, "کلید Gemini یا Cloudflare Relay تنظیم نشده است.")); return@Thread
             }
-            val candidates = listOf(model, "gemini-3.8-flash", "gemini-3.5-flash").distinct()
+            val candidates = listOf(
+                if (chosen.startsWith("gemini-")) chosen else "gemini-4-neon",
+                "gemini-4-helium", "gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash"
+            ).distinct()
             var lastErr = "تولید کد ناموفق بود."
             for (m in candidates) {
                 try {
-                    val path = "/v1beta/models/$m:generateContent"
+                    val path = "/v1beta/models/$m:streamGenerateContent?alt=sse"
                     val url = if (useRelay) "$relay/gemini$path" else "https://generativelanguage.googleapis.com$path"
                     val hdr = if (useRelay) "X-Paries-Token" to vault.relayToken.trim() else "x-goog-api-key" to vault.apiKey.trim()
                     val body = JSONObject()
@@ -127,16 +148,49 @@ object CloudDevBridge {
                         .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
                     val req = Request.Builder().url(url).addHeader(hdr.first, hdr.second).post(body.toString().toRequestBody(jsonType)).build()
                     http.newCall(req).execute().use { r ->
-                        val raw = r.body?.string().orEmpty()
-                        if (!r.isSuccessful) { lastErr = "HTTP ${r.code} ($m): ${GeminiLiveClient.diagnoseError(r.code, raw)}"; return@use }
-                        val parts = JSONObject(raw).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
-                        val txt = (0 until parts.length()).mapNotNull { parts.getJSONObject(it).optString("text").takeIf { t -> t.isNotBlank() } }.joinToString("\n")
-                        if (txt.isNotBlank()) { onDone(DevResult(true, stripFence(txt), m)); return@Thread }
+                        if (!r.isSuccessful) {
+                            val err = r.body?.string().orEmpty()
+                            lastErr = "HTTP ${r.code} ($m): ${GeminiLiveClient.diagnoseError(r.code, err)}"
+                            return@use
+                        }
+                        val acc = StringBuilder()
+                        r.body?.byteStream()?.bufferedReader(Charsets.UTF_8)?.useLines { lines ->
+                            lines.forEach { line ->
+                                if (!line.startsWith("data:")) return@forEach
+                                val data = line.removePrefix("data:").trim()
+                                if (data.isEmpty() || data == "[DONE]") return@forEach
+                                try {
+                                    val parts = JSONObject(data).optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+                                    if (parts != null) {
+                                        for (i in 0 until parts.length()) {
+                                            val t = parts.optJSONObject(i)?.optString("text").orEmpty()
+                                            if (t.isNotEmpty()) { acc.append(t); onChunk(stripFenceLive(acc.toString())) }
+                                        }
+                                    }
+                                } catch (_: Throwable) {}
+                            }
+                        }
+                        if (acc.isNotEmpty()) { onDone(DevResult(true, stripFence(acc.toString()), m)); return@Thread }
                     }
                 } catch (t: Throwable) { lastErr = "خطای شبکه ($m): ${t.message}" }
             }
             onDone(DevResult(false, lastErr))
         }.start()
+    }
+
+    private fun stripFenceLive(src: String): String {
+        val start = Regex("```[a-zA-Z0-9#+_-]*\\s*\\n").find(src)
+        return if (start != null) src.substring(start.range.last + 1).replace("```", "").trimStart() else src
+    }
+
+    fun generateCode(
+        vault: VaultStore,
+        language: String,
+        model: String,
+        prompt: String,
+        onDone: (DevResult) -> Unit
+    ) {
+        generateCodeStream(vault, language, model, prompt, onChunk = {}, onDone = onDone)
     }
 
     private fun stripFence(src: String): String {

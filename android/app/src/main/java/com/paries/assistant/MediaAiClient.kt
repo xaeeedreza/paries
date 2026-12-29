@@ -215,6 +215,12 @@ object MediaAiClient {
                 onDone(callClaude(vault, fullPrompt, attachmentBytes, attachmentMime, attachmentName))
                 return@Thread
             }
+            // Native audio/video attachments ALWAYS route directly to Gemini multimodal (NOT text STT or OpenAI text-only!)
+            val isNativeAudioOrVideo = !attachmentMime.isNullOrBlank() && (attachmentMime.startsWith("audio/") || attachmentMime.startsWith("video/"))
+            if (isNativeAudioOrVideo && hasGem) {
+                onDone(callGemini(vault, fullPrompt, attachmentBytes, attachmentMime, attachmentName))
+                return@Thread
+            }
             val useOpenAi = (provider == "openai" && hasOai) || (provider == "auto" && !hasGem && hasOai)
 
             if (useOpenAi) {
@@ -291,9 +297,9 @@ object MediaAiClient {
                 parts.put(JSONObject().put("inline_data", JSONObject().put("mime_type", mime).put("data", b64)))
             }
         }
-        parts.put(JSONObject().put("text", prompt.ifBlank { "این فایل/رسانه را دقیق و به فارسی تحلیل کن." }))
+        parts.put(JSONObject().put("text", prompt.ifBlank { "این صدا/تصویر/فایل را مستقیماً درک و به فارسی دقیق تحلیل کن." }))
         val payload = JSONObject().put("contents", JSONArray().put(JSONObject().put("parts", parts)))
-        val models = listOf("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash")
+        val models = listOf(vault.geminiModel, "gemini-4-neon", "gemini-4-helium", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash").filter { it.isNotBlank() }.distinct()
         var lastErr = "خطای نامشخص"
         for (m in models) {
             try {

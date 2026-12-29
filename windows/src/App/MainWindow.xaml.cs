@@ -38,7 +38,12 @@ public partial class MainWindow : Window
     private FloatingOrbWindow? _orb;
     private bool _reallyClosing;
     private string _studioLang = "HTML/CSS/JS";
-    private string _studioModel = "claude-sonnet-4-5";
+    private string _studioModel = "gemini-4-neon";
+    private string _activeHomeThreadId = "home_default";
+    private string _activeStudioThreadId = "studio_default";
+    private readonly VoiceNoteRecorder _voiceRecorder = new();
+    private Microsoft.Web.WebView2.Wpf.WebView2? _studioWebView;
+    private bool _studioWebViewReady;
 #if OWNER_EDITION
     private const bool IsOwnerEdition = true;
 #else
@@ -124,8 +129,13 @@ public partial class MainWindow : Window
         {
             _ = CheckLicenseGateAsync();
         }
-        StudioCodeBox.Text = "<!doctype html><html dir='rtl'><head><meta charset='utf-8'><style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#072b59,#00a8ff);color:#fff;font-family:sans-serif}button{padding:12px 24px;border-radius:12px;border:0;background:#22e58b;color:#041019;font-weight:bold;cursor:pointer}</style></head><body><div style='text-align:center'><h2>استودیو پریس ویندوز v5.1.1</h2><button onclick=\"alert('پیش‌نمایش زنده فعال است ✓')\">تست JS</button></div></body></html>";
+        _studioModel = string.IsNullOrWhiteSpace(_settings.GeminiModel) ? "gemini-4-neon" : _settings.GeminiModel;
+        StudioActiveInfo.Text = $"زبان: {_studioLang} · مدل: {_studioModel} (Streaming)";
+        StudioCodeBox.Text = "<!doctype html><html dir='rtl'><head><meta charset='utf-8'><style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#072b59,#00a8ff);color:#fff;font-family:sans-serif}button{padding:12px 24px;border-radius:12px;border:0;background:#22e58b;color:#041019;font-weight:bold;cursor:pointer}</style></head><body><div style='text-align:center'><h2>استودیو پریس ویندوز v5.2.0</h2><button onclick=\"alert('پیش‌نمایش زنده داخلی فعال است ✓')\">تست JS</button></div></body></html>";
+        RenderThreads();
         RenderSkills();
+        if (_settings.SpeakerMuted)
+            AddChat("sys", "⚠️ صدای گوینده میوت (خاموش) است — برای شنیدن صدای پریس روی آیکون 🔊 بالا کلیک کنید.", false);
         _ = CloudDevService.SendFleetHeartbeatAsync(_settings, IsOwnerEdition, "online", "ready");
         RefreshAmbient();
         if (!_autoCapturePath.IsNullOrEmpty())
@@ -605,7 +615,7 @@ public partial class MainWindow : Window
             var fp = _attachFilePath; _attachFilePath = null; UpdateAttachInfo();
             AddChat("user", $"📎 {Path.GetFileName(fp)}\n{txt}", false);
             var t = _engine.Store.AddTask("تحلیل فایل/ویدیو", "multimodal");
-            var mr = await MediaAiService.AnalyzeMediaAsync(txt, fp, _settings.AiProvider);
+            var mr = await MediaAiService.AnalyzeMediaAsync(txt, fp, _settings.AiProvider, _settings);
             _engine.Store.UpdateTask(t, mr.Ok ? "completed" : "failed", 100, mr.Ok ? mr.Provider : (mr.Error ?? "error"));
             AddChat(mr.Ok ? "model" : "sys", mr.Ok ? $"[{mr.Provider}]\n{mr.Text}" : $"⚠️ {mr.Error}", false);
             return;
@@ -827,6 +837,8 @@ public partial class MainWindow : Window
         if (CfAccBox != null && string.IsNullOrEmpty(CfAccBox.Text)) CfAccBox.Text = _settings.CloudflareAccountId;
         if (VoiceEngineStatusText != null)
             VoiceEngineStatusText.Text = $"تماس صوتی: {(_settings.VoiceEngine == "openai" ? "فقط OpenAI Realtime" : _settings.VoiceEngine == "gemini" ? "فقط Gemini Live" : "دوکاناله خودکار")}";
+        if (GeminiModelStatusText != null)
+            GeminiModelStatusText.Text = $"مدل فعال: {_settings.GeminiModel} · صوت: {_settings.VoiceModel} · تفکر: {_settings.ThinkingLevel}";
         if (UseRelayCheck != null) UseRelayCheck.IsChecked = _settings.UseRelay;
         if (RelayUrlBox != null && string.IsNullOrEmpty(RelayUrlBox.Text)) RelayUrlBox.Text = _settings.RelayUrl;
     }
@@ -1005,10 +1017,175 @@ public partial class MainWindow : Window
     {
         var p = StudioPromptBox.Text.Trim();
         if (p.Length == 0) return;
-        StudioStatusText.Text = $"در حال تولید کد با {_studioModel} (+ Skills فعال)...";
-        var (ok, outCode, used) = await CloudDevService.GenerateCodeAsync(_settings, _studioLang, _studioModel, p);
-        if (ok) { StudioCodeBox.Text = outCode; StudioStatusText.Text = $"✓ کد تولید شد ({used})!"; }
+        StudioStatusText.Text = $"⚡ در حال استریم زنده کد با {_studioModel}...";
+        long lastPaint = 0;
+        var (ok, outCode, used) = await CloudDevService.GenerateCodeStreamAsync(_settings, _studioLang, _studioModel, p, partial =>
+        {
+            long now = Environment.TickCount64;
+            if (now - lastPaint < 80) return;
+            lastPaint = now;
+            Dispatcher.BeginInvoke(() => { StudioCodeBox.Text = partial; StudioCodeBox.CaretIndex = partial.Length; });
+        });
+        if (ok)
+        {
+            StudioCodeBox.Text = outCode;
+            ConversationStore.UpdateCode(_activeStudioThreadId, outCode, _studioLang);
+            StudioStatusText.Text = $"✓ کد با استریم زنده تولید شد ({used})!";
+            if (_studioLang == "HTML/CSS/JS") await UpdateInlinePreviewAsync(outCode);
+        }
         else StudioStatusText.Text = $"⚠️ {outCode}";
+    }
+
+    private async void StudioInlineView_Click(object sender, RoutedEventArgs e) => await UpdateInlinePreviewAsync(StudioCodeBox.Text);
+
+    private async Task UpdateInlinePreviewAsync(string html)
+    {
+        try
+        {
+            if (_studioWebView == null)
+            {
+                _studioWebView = new Microsoft.Web.WebView2.Wpf.WebView2();
+                StudioPreviewHost.Child = _studioWebView;
+            }
+            if (!_studioWebViewReady)
+            {
+                await _studioWebView.EnsureCoreWebView2Async();
+                _studioWebViewReady = true;
+            }
+            _studioWebView.NavigateToString(html);
+            StudioStatusText.Text = "✓ پیش‌نمایش زنده داخلی (WebView2) به‌روزرسانی شد!";
+        }
+        catch (Exception ex)
+        {
+            StudioStatusText.Text = $"⚠️ WebView2 روی این ویندوز در دسترس نبود ({ex.Message}) — در پنجره Edge باز می‌کنم.";
+            StudioPreview_Click(this, new RoutedEventArgs());
+        }
+    }
+
+    private async void VoiceNote_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_voiceRecorder.IsRecording)
+        {
+            if (_voiceRecorder.Start())
+            {
+                VoiceNoteBtn.Content = "⏹";
+                AddChat("sys", "🎙 ضبط ویس مستقیم شروع شد (دوباره بزنید تا خام بدون STT به Gemini ارسال شود).", false);
+            }
+            else AddChat("sys", "⚠️ دسترسی به میکروفون ناموفق بود.", false);
+            return;
+        }
+        VoiceNoteBtn.Content = "🎙";
+        var wav = _voiceRecorder.StopAndBuildWav();
+        if (wav == null) { AddChat("sys", "صدای ضبط‌شده خیلی کوتاه بود.", false); return; }
+        var p = CmdBox.Text.Trim();
+        CmdBox.Text = "";
+        AddChat("user", $"🎙 ویس مستقیم ({wav.Length / 1024} KB — درک صوتی خام)", false);
+        ConversationStore.AppendMessage(_activeHomeThreadId, "user", $"🎙 ویس مستقیم ({wav.Length / 1024} KB)");
+        var res = await MediaAiService.AnalyzeMediaAsync(
+            string.IsNullOrWhiteSpace(p) ? "این صدای ضبط‌شده را با لحن و احساسش مستقیماً درک کن و به فارسی پاسخ بده." : p,
+            null, "gemini", _settings, wav, "audio/wav");
+        var txt = res.Ok ? $"[{res.Provider}]\n{res.Text}" : $"⚠️ {res.Error}";
+        AddChat(res.Ok ? "model" : "sys", txt, false);
+        ConversationStore.AppendMessage(_activeHomeThreadId, "model", txt);
+    }
+
+    private void GeminiModel_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not WpfButton b || b.Tag is not string m) return;
+        _settings.GeminiModel = m;
+        _studioModel = m;
+        ConfigStore.SaveSettings(_settings);
+        if (StudioActiveInfo != null) StudioActiveInfo.Text = $"زبان: {_studioLang} · مدل: {_studioModel} (Streaming)";
+        RefreshKeyStatus();
+    }
+
+    private async void VoiceModel_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not WpfButton b || b.Tag is not string vm) return;
+        _settings.VoiceModel = vm;
+        ConfigStore.SaveSettings(_settings);
+        RefreshKeyStatus();
+        AddChat("sys", $"🎙️ مدل صوتی تغییر یافت به: {vm}", false);
+        if (_engine.IsConnected) { await _engine.DisconnectAsync(); await _engine.ConnectAsync(); }
+    }
+
+    private void ThinkingLevel_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not WpfButton b || b.Tag is not string tl) return;
+        _settings.ThinkingLevel = tl;
+        ConfigStore.SaveSettings(_settings);
+        RefreshKeyStatus();
+    }
+
+    private void RenderThreads()
+    {
+        var all = ConversationStore.LoadAll();
+        if (HomeThreadsPanel != null)
+        {
+            HomeThreadsPanel.Children.Clear();
+            var addBtn = new WpfButton { Style = (Style)System.Windows.Application.Current.Resources["PrimaryBtn"], Content = "➕ جدید", FontSize = 9.5, Padding = new Thickness(7, 3, 7, 3), Margin = new Thickness(0, 0, 4, 0) };
+            addBtn.Click += (_, _) =>
+            {
+                var t = ConversationStore.Create("home");
+                _activeHomeThreadId = t.Id;
+                _engine.ActiveThreadId = t.Id;
+                ChatPanel.Children.Clear();
+                RenderThreads();
+            };
+            HomeThreadsPanel.Children.Add(addBtn);
+            foreach (var t in all.Where(x => x.Scope == "home"))
+            {
+                var btn = new WpfButton
+                {
+                    Style = (Style)System.Windows.Application.Current.Resources[t.Id == _activeHomeThreadId ? "PrimaryBtn" : "PillBtn"],
+                    Content = t.Title.Length > 16 ? t.Title[..16] : t.Title,
+                    FontSize = 9.5, Padding = new Thickness(7, 3, 7, 3), Margin = new Thickness(0, 0, 4, 0)
+                };
+                var tid = t.Id; var msgs = t.Messages;
+                btn.Click += (_, _) =>
+                {
+                    _activeHomeThreadId = tid;
+                    _engine.ActiveThreadId = tid;
+                    ChatPanel.Children.Clear();
+                    foreach (var m in msgs.TakeLast(40)) AddChat(m.Role, m.Text, false);
+                    RenderThreads();
+                };
+                HomeThreadsPanel.Children.Add(btn);
+            }
+        }
+        if (StudioThreadsPanel != null)
+        {
+            StudioThreadsPanel.Children.Clear();
+            var addSt = new WpfButton { Style = (Style)System.Windows.Application.Current.Resources["PrimaryBtn"], Content = "➕ استودیو جدید", FontSize = 9.5, Padding = new Thickness(7, 3, 7, 3), Margin = new Thickness(0, 0, 4, 0) };
+            addSt.Click += (_, _) =>
+            {
+                var t = ConversationStore.Create("studio");
+                _activeStudioThreadId = t.Id;
+                _engine.ActiveThreadId = t.Id;
+                StudioCodeBox.Text = "";
+                RenderThreads();
+            };
+            StudioThreadsPanel.Children.Add(addSt);
+            foreach (var t in all.Where(x => x.Scope == "studio"))
+            {
+                var btn = new WpfButton
+                {
+                    Style = (Style)System.Windows.Application.Current.Resources[t.Id == _activeStudioThreadId ? "PrimaryBtn" : "PillBtn"],
+                    Content = t.Title.Length > 16 ? t.Title[..16] : t.Title,
+                    FontSize = 9.5, Padding = new Thickness(7, 3, 7, 3), Margin = new Thickness(0, 0, 4, 0)
+                };
+                var tid = t.Id; var code = t.Code; var lang = t.CodeLang;
+                btn.Click += (_, _) =>
+                {
+                    _activeStudioThreadId = tid;
+                    _engine.ActiveThreadId = tid;
+                    if (!string.IsNullOrEmpty(code)) StudioCodeBox.Text = code;
+                    _studioLang = lang;
+                    RenderThreads();
+                };
+                StudioThreadsPanel.Children.Add(btn);
+            }
+        }
     }
     private void StudioPreview_Click(object sender, RoutedEventArgs e)
     {

@@ -22,6 +22,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -242,6 +243,14 @@ private fun PariesScreen(
     var claudeSavedMsg by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var claudeTestMsg by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var testingClaude by remember { mutableStateOf(false) }
+    var geminiModel by remember { mutableStateOf(vault.geminiModel) }
+    var voiceModel by remember { mutableStateOf(vault.voiceModel) }
+    var thinkingLevel by remember { mutableStateOf(vault.thinkingLevel) }
+    val convStore = remember { ConversationStore(ctx) }
+    var homeThreads by remember { mutableStateOf(convStore.loadAll().filter { it.scope == "home" }) }
+    var activeHomeId by remember { mutableStateOf(homeThreads.firstOrNull()?.id ?: "home_default") }
+    val voiceRecorder = remember { VoiceNoteRecorder() }
+    var recordingVoiceNote by remember { mutableStateOf(false) }
     var loudspeakerOn by remember { mutableStateOf(vault.loudspeakerOn) }
     var volumeGain by remember { mutableStateOf(vault.volumeGain) }
     var licenseState by remember { mutableStateOf(LicenseState(locked = false, reason = if (BuildConfig.IS_OWNER) "owner" else "checking")) }
@@ -462,6 +471,48 @@ private fun PariesScreen(
             Spacer(Modifier.height(10.dp))
 
             if (tab == "home") {
+                // Multi-Conversation Thread Strip (v5.2.0) — voice & text stay scoped to active conversation!
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GlassChip("➕ جدید", Modifier.width(68.dp), active = true) {
+                        val t = convStore.create("home")
+                        homeThreads = convStore.loadAll().filter { it.scope == "home" }
+                        activeHomeId = t.id
+                        PariesRuntimeState.activeThreadId.value = t.id
+                        PariesRuntimeState.transcript.value = emptyList()
+                    }
+                    homeThreads.forEach { t ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (t.id == activeHomeId) Color(0xCC00A8FF) else Color(0x33FFFFFF))
+                                .border(1.dp, if (t.id == activeHomeId) Color(0xFF00E5FF) else Color(0x55A5F3FC), RoundedCornerShape(12.dp))
+                                .clickable {
+                                    activeHomeId = t.id
+                                    PariesRuntimeState.activeThreadId.value = t.id
+                                    PariesRuntimeState.transcript.value = t.messages.map { it.role to it.text }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Text(t.title.take(16), color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            if (homeThreads.size > 1) {
+                                Spacer(Modifier.width(4.dp))
+                                Text("×", color = Color(0xFFFFB4C4), fontSize = 12.sp, modifier = Modifier.clickable {
+                                    convStore.delete(t.id)
+                                    homeThreads = convStore.loadAll().filter { it.scope == "home" }
+                                    val fb = homeThreads.first()
+                                    activeHomeId = fb.id
+                                    PariesRuntimeState.activeThreadId.value = fb.id
+                                    PariesRuntimeState.transcript.value = fb.messages.map { it.role to it.text }
+                                })
+                            }
+                        }
+                    }
+                }
                 // Hero Portrait Voice Core
                 Row(
                     modifier = Modifier
@@ -708,10 +759,34 @@ private fun PariesScreen(
                     Spacer(Modifier.height(4.dp))
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    GlassChip("📎 فایل/ویدیو", Modifier.weight(1f)) {
+                    GlassChip(if (recordingVoiceNote) "⏹ ارسال ویس" else "🎙 ویس مستقیم", Modifier.weight(1.1f), active = recordingVoiceNote) {
+                        if (!recordingVoiceNote) {
+                            val ok = voiceRecorder.start()
+                            recordingVoiceNote = ok
+                            if (!ok) Toast.makeText(ctx, "مجوز میکروفون برای ضبط مستقیم لازم است.", Toast.LENGTH_SHORT).show()
+                        } else {
+                            recordingVoiceNote = false
+                            val wav = voiceRecorder.stopAndBuildWav()
+                            if (wav != null) {
+                                val p = cmd.trim().ifBlank { "این صدای ضبط‌شده را با لحن و احساسش مستقیماً درک کن و به فارسی دقیق پاسخ بده." }
+                                cmd = ""; aiBusy = true
+                                convStore.appendMessage(activeHomeId, "user", "🎙 ویس مستقیم (${wav.size / 1024} KB)")
+                                PariesRuntimeState.pushTranscript("user", "🎙 ویس مستقیم (${wav.size / 1024} KB) — ارسال خام بدون STT")
+                                MediaAiClient.analyzeOrChat(vault, p, wav, "audio/wav", "voice_note.wav", forceProvider = "gemini") { r ->
+                                    aiBusy = false
+                                    val txt = if (r.ok) "[${r.provider}]\n${r.text}" else "⚠️ ${r.text}"
+                                    convStore.appendMessage(activeHomeId, "model", txt)
+                                    PariesRuntimeState.pushTranscript("model", txt)
+                                }
+                            } else {
+                                Toast.makeText(ctx, "صدای ضبط‌شده خیلی کوتاه بود.", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    GlassChip("📎 فایل/عکس", Modifier.weight(1f)) {
                         filePicker.launch(arrayOf("image/*", "video/*", "audio/*", "application/pdf", "text/*"))
                     }
-                    GlassChip("🎨 ساخت عکس", Modifier.weight(1f)) {
+                    GlassChip("🎨 عکس", Modifier.weight(0.75f)) {
                         val p = cmd.trim().ifBlank { "یک تصویر مدرن و حرفه‌ای بساز" }
                         cmd = ""; aiBusy = true
                         PariesRuntimeState.pushTranscript("user", "🎨 تولید عکس: $p")
@@ -721,7 +796,7 @@ private fun PariesScreen(
                             PariesRuntimeState.pushTranscript("model", if (r.ok) "🎨 [${r.provider}] ${r.text}" else "⚠️ ${r.text}")
                         }
                     }
-                    GlassChip("🎬 ساخت ویدیو", Modifier.weight(1f)) {
+                    GlassChip("🎬 ویدیو", Modifier.weight(0.75f)) {
                         val p = cmd.trim().ifBlank { "یک ویدیوی کوتاه سینمایی بساز" }
                         cmd = ""; aiBusy = true
                         PariesRuntimeState.pushTranscript("user", "🎬 تولید ویدیو: $p")
@@ -765,7 +840,7 @@ private fun PariesScreen(
                     ) { Text(if (aiBusy) "..." else "ارسال", fontWeight = FontWeight.Bold) }
                 }
             } else if (tab == "studio") {
-                StudioTab(ctx = ctx, vault = vault, activeVoice = activeVoice, modifier = Modifier.weight(1f))
+                StudioTab(ctx = ctx, vault = vault, activeVoice = activeVoice, onToggleCall = onToggleCall, modifier = Modifier.weight(1f))
             } else if (tab == "hub") {
                 HubTab(ctx = ctx, vault = vault, modifier = Modifier.weight(1f))
             } else {
@@ -973,6 +1048,57 @@ private fun PariesScreen(
                         }
                         claudeSavedMsg?.let { (ok, msg) -> Spacer(Modifier.height(6.dp)); StatusPill(ok, msg) }
                         claudeTestMsg?.let { (ok, msg) -> Spacer(Modifier.height(6.dp)); StatusPill(ok, msg) }
+                    }
+
+                    GlassCard("🌌 مدل‌های جدید Gemini 4 (Helium / Neon / Carbon / Hydrogen) + مدل صوتی Pro") {
+                        Text("مدل چت، درک مستقیم صدا/تصویر و کدنویسی:", color = Color(0xFFC7E6FF), fontSize = 11.sp)
+                        Spacer(Modifier.height(4.dp))
+                        val gModels = listOf(
+                            "gemini-4-helium" to "Helium",
+                            "gemini-4-neon" to "Neon",
+                            "gemini-4-carbon" to "Carbon",
+                            "gemini-4-hydrogen" to "Hydrogen",
+                            "gemini-3.8-flash" to "3.8 Flash",
+                            "gemini-3.1-pro-preview" to "3.1 Pro"
+                        )
+                        gModels.chunked(3).forEach { row ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                                row.forEach { (id, lbl) ->
+                                    GlassChip(lbl, Modifier.weight(1f), active = geminiModel == id) {
+                                        geminiModel = id; vault.geminiModel = id
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text("مدل تماس صوتی زنده (Live Voice):", color = Color(0xFFC7E6FF), fontSize = 11.sp)
+                        Spacer(Modifier.height(4.dp))
+                        val vModels = listOf(
+                            "gemini-4-live" to "G4 Live (سریع)",
+                            "gemini-3.8-live-extended-thinking" to "3.8 Pro Think",
+                            "gemini-3.8-live" to "3.8 Live",
+                            "gemini-2.5-flash-native-audio-preview-12-2025" to "2.5 Native Audio"
+                        )
+                        vModels.chunked(2).forEach { row ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                                row.forEach { (id, lbl) ->
+                                    GlassChip(lbl, Modifier.weight(1f), active = voiceModel == id) {
+                                        voiceModel = id; vault.voiceModel = id
+                                        if (connState == "connected" || connState == "connecting") onReconnect()
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text("عمق تفکر صوتی (Thinking Level):", color = Color(0xFFC7E6FF), fontSize = 11.sp)
+                        Spacer(Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf("minimal" to "حداقل", "low" to "کم", "medium" to "متوسط", "high" to "عمیق Pro").forEach { (id, lbl) ->
+                                GlassChip(lbl, Modifier.weight(1f), active = thinkingLevel == id) {
+                                    thinkingLevel = id; vault.thinkingLevel = id
+                                }
+                            }
+                        }
                     }
 
                     GlassCard("🌐 موتور تماس صوتی (دوکاناله واقعی)") {

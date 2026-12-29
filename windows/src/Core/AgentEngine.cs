@@ -15,6 +15,7 @@ public sealed class AgentEngine : IAsyncDisposable
 {
     public AppSettings Settings { get; }
     public bool IsOwner { get; set; }
+    public string ActiveThreadId { get; set; } = "home_default";
     public StateStore Store { get; } = new();
     public StopGate Stop { get; } = new();
     public Vision Vision { get; }
@@ -80,7 +81,7 @@ public sealed class AgentEngine : IAsyncDisposable
     public AgentEngine(AppSettings settings)
     {
         Settings = settings;
-        Vision = new Vision(ConfigStore.GetApiKey);
+        Vision = new Vision(ConfigStore.GetApiKey, () => Settings);
         _autonomy = new AutonomousAgent(this, Vision);
         Speaker.Muted = settings.SpeakerMuted;
         Mic.Level += l => { if (!Speaker.IsPlaying) EnergyChanged?.Invoke(l); };
@@ -97,8 +98,8 @@ public sealed class AgentEngine : IAsyncDisposable
 
     private void OnMicChunk(byte[] pcm)
     {
-        // Playout-aware strict anti-echo gate (tracks real buffered PCM duration + 650ms reverb tail!)
-        bool echoGuard = !Settings.SpeakerMuted && Speaker.IsInEchoTail(650);
+        // Playout-aware echo gate (360ms tail, never permanently stuck!)
+        bool echoGuard = !Settings.SpeakerMuted && Speaker.IsInEchoTail(360);
         if (echoGuard) return;
         if (_activeVoiceBackend == "openai" && _oaiLive?.IsOpen == true) _ = _oaiLive.SendAudio16kAsync(pcm);
         if (_activeVoiceBackend != "openai" && _live?.IsOpen == true) _ = _live.SendAudioAsync(pcm);
@@ -140,7 +141,9 @@ public sealed class AgentEngine : IAsyncDisposable
         var editionHeader = IsOwner
             ? "[EDITION: OWNER — Private build for Saeed Jalalian (سعید جلالیان). Carry a subtle, natural warmth, trust, loyalty, and attentiveness — like a devoted young companion named Paries who listens closely, without forced labels like 'dad' unless he initiates them, and with ZERO loss in technical rigor or speed. Full Studio, Claude/Gemini/OpenAI, GitHub, Cloudflare, Skills/Plugins, License Manager & Purchase Inbox unlocked.]\n\n"
             : "[EDITION: PUBLIC USER — Standard 14h server-verified trial build.]\n\n";
+        var convCtx = ConversationStore.BuildContextSummary(ActiveThreadId);
         return editionHeader + basePrompt +
+            (string.IsNullOrWhiteSpace(convCtx) ? "" : "\n\n" + convCtx) +
             SkillsPluginsStore.BuildActiveSkillsPrompt() +
             "\n\n" + SystemProfile.BuildCompactSummary(_live?.ConnectLatency.TotalMilliseconds ?? 0) +
             "\n\nCore Autonomous Robot Architecture (48 tools — execute end-to-end until DONE unless interrupted):\n" +
@@ -234,12 +237,13 @@ public sealed class AgentEngine : IAsyncDisposable
             AgentLog.Write("WS", $"Closed: {reason} userDisconnected={_userDisconnected}");
             bool staleHandle = reason.Contains("session not found", StringComparison.OrdinalIgnoreCase)
                 || reason.Contains("expired", StringComparison.OrdinalIgnoreCase)
+                || reason.Contains("already connected", StringComparison.OrdinalIgnoreCase)
                 || reason.Contains("Requested entity was not found", StringComparison.OrdinalIgnoreCase)
                 || reason.Contains("PolicyViolation", StringComparison.OrdinalIgnoreCase);
             if (staleHandle)
             {
                 _lastResumeHandle = null;
-                AgentLog.Write("WS", "Cleared stale ResumptionHandle after policy/expiry error.");
+                AgentLog.Write("WS", "Cleared stale ResumptionHandle after policy/duplicate/expiry error.");
             }
             else if (_live != null) _lastResumeHandle = _live.ResumptionHandle ?? _lastResumeHandle;
 
@@ -247,11 +251,12 @@ public sealed class AgentEngine : IAsyncDisposable
             {
                 _reconnectAttempts++;
                 bool tryResume = !staleHandle && !string.IsNullOrEmpty(_lastResumeHandle);
+                int waitMs = reason.Contains("already connected", StringComparison.OrdinalIgnoreCase) ? 1800 : 1200;
                 _ = Task.Run(async () =>
                 {
                     try
                     {
-                        await Task.Delay(700).ConfigureAwait(false);
+                        await Task.Delay(waitMs).ConfigureAwait(false);
                         await DisconnectInternalAsync(false).ConfigureAwait(false);
                         await ConnectAsync(CancellationToken.None, isReconnect: tryResume).ConfigureAwait(false);
                         Transcript?.Invoke("sys", $"🔄 اتصال دوباره برقرار شد ({(tryResume ? "ادامه سشن" : "سشن تازه")})", false);
@@ -325,7 +330,7 @@ public sealed class AgentEngine : IAsyncDisposable
                 ApiKey = key,
                 RelayUrl = relayUrl,
                 RelayToken = relayTok,
-                Model = "gemini-4-live",
+                Model = string.IsNullOrWhiteSpace(Settings.VoiceModel) ? "gemini-4-live" : Settings.VoiceModel,
                 Voice = Settings.Voice,
                 ThinkingLevel = Settings.ThinkingLevel,
                 FastVad = Settings.FastVad,
@@ -334,7 +339,7 @@ public sealed class AgentEngine : IAsyncDisposable
                 ResumptionHandle = isReconnect ? _lastResumeHandle : null,
             }, ct).ConfigureAwait(false);
         }
-        catch (Exception gemEx) when (Settings.VoiceEngine == "dual" && (relayUrl != null || !string.IsNullOrWhiteSpace(oaiKey)))
+        catch (Exception gemEx) when (Settings.VoiceEngine == "dual" && !gemEx.Message.Contains("already connected", StringComparison.OrdinalIgnoreCase) && (relayUrl != null || !string.IsNullOrWhiteSpace(oaiKey)))
         {
             AgentLog.Write("WS", $"Dual auto-failover Gemini -> OpenAI Realtime ({gemEx.Message})");
             Transcript?.Invoke("sys", "🔄 اتصال Gemini ناموفق بود؛ سوئیچ خودکار به ChatGPT Realtime...", false);
@@ -350,8 +355,8 @@ public sealed class AgentEngine : IAsyncDisposable
         }
         AgentLog.Write("WS", $"Live connected in {(int)_live.ConnectLatency.TotalMilliseconds}ms");
 
-        // Track B: gemini-transcribe-live-1 (independent GoAway watchdog auto-reconnect!)
-        if (Settings.InstantMode || Settings.LiveDictation)
+        // Track B: gemini-transcribe-live-1 ONLY when not on Relay (fixes 62s Relay STT drop loop & double upload lag!)
+        if (!Settings.UseRelay && (Settings.InstantMode || Settings.LiveDictation))
             await ConnectSttAsync(key, ct).ConfigureAwait(false);
 
         Mic.Muted = false;

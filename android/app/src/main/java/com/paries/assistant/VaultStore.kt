@@ -75,6 +75,21 @@ class VaultStore(context: Context) {
         get() = prefs.getString("voice", "Puck") ?: "Puck"
         set(v) { prefs.edit().putString("voice", v).apply() }
 
+    /** Selectable Gemini reasoning/multimodal/code model (Helium, Neon, Carbon, Hydrogen, 3.8 Flash, 3.1 Pro). */
+    var geminiModel: String
+        get() = prefs.getString("gemini_model", "gemini-4-neon") ?: "gemini-4-neon"
+        set(v) { prefs.edit().putString("gemini_model", v.trim().ifBlank { "gemini-4-neon" }).apply() }
+
+    /** Selectable Live Bidirectional Voice model (Gemini 4 Live, 3.8 Extended Thinking, 3.8 Live, 2.5 Native Audio). */
+    var voiceModel: String
+        get() = prefs.getString("voice_model", "gemini-4-live") ?: "gemini-4-live"
+        set(v) { prefs.edit().putString("voice_model", v.trim().ifBlank { "gemini-4-live" }).apply() }
+
+    /** Voice thinking depth (minimal | low | medium | high) for Pro reasoning during live calls. */
+    var thinkingLevel: String
+        get() = prefs.getString("thinking_level", "minimal") ?: "minimal"
+        set(v) { prefs.edit().putString("thinking_level", v).apply() }
+
     var explainMode: Boolean
         get() = prefs.getBoolean("explain_mode", true)
         set(v) { prefs.edit().putBoolean("explain_mode", v).apply() }
@@ -149,9 +164,9 @@ class VaultStore(context: Context) {
         get() = prefs.getString("tg_chat_id", "") ?: ""
         set(v) { prefs.edit().putString("tg_chat_id", v.trim()).apply() }
 
-    /** Strict Acoustic Echo Lock: blocks mic completely while speaker is emitting + reverb tail (prevents self-prompt loops even right next to loud speaker!). */
+    /** Strict Acoustic Echo Lock: OFF by default for snappier response on Android 8.0 / high-ping links. */
     var strictEchoCancel: Boolean
-        get() = prefs.getBoolean("strict_echo_cancel", true)
+        get() = prefs.getBoolean("strict_echo_cancel", false)
         set(v) { prefs.edit().putBoolean("strict_echo_cancel", v).apply() }
 
     /** Encrypted GitHub + Cloudflare Developer Tokens (never committed to Git). */

@@ -66,7 +66,7 @@ public sealed class Speaker : IDisposable
 
     public bool IsPlaying => (_buf != null && _buf.BufferedBytes > 480) || DateTime.UtcNow < EstimatedPlayoutEndUtc;
 
-    public bool IsInEchoTail(int tailMs = 650) =>
+    public bool IsInEchoTail(int tailMs = 360) =>
         !Muted && (IsPlaying || (DateTime.UtcNow - EstimatedPlayoutEndUtc).TotalMilliseconds < tailMs);
 
     public void Start()
@@ -85,7 +85,9 @@ public sealed class Speaker : IDisposable
         var now = DateTime.UtcNow;
         LastPlayedUtc = now;
         var durMs = pcm24k.Length * 1000.0 / 48000.0; // 24kHz * 2 bytes
-        EstimatedPlayoutEndUtc = (EstimatedPlayoutEndUtc > now ? EstimatedPlayoutEndUtc : now).AddMilliseconds(durMs);
+        var nextEnd = (EstimatedPlayoutEndUtc > now ? EstimatedPlayoutEndUtc : now).AddMilliseconds(durMs);
+        var capEnd = now.AddMilliseconds(2200);
+        EstimatedPlayoutEndUtc = nextEnd < capEnd ? nextEnd : capEnd;
         double sum = 0;
         for (int i = 0; i + 1 < pcm24k.Length; i += 2) { short s = (short)(pcm24k[i] | (pcm24k[i + 1] << 8)); sum += s * (double)s; }
         var rms = (float)(Math.Sqrt(sum / Math.Max(1, pcm24k.Length / 2)) / 32768.0);
@@ -108,4 +110,51 @@ public sealed class Speaker : IDisposable
     }
 
     public void Dispose() => Stop();
+}
+
+/// <summary>Records raw 16kHz mono WAV voice notes straight into RAM for native Gemini audio understanding (zero STT downgrade!).</summary>
+public sealed class VoiceNoteRecorder
+{
+    private WaveInEvent? _in;
+    private MemoryStream? _pcm;
+    public bool IsRecording => _in != null;
+
+    public bool Start()
+    {
+        if (_in != null) return true;
+        try
+        {
+            _pcm = new MemoryStream();
+            _in = new WaveInEvent { WaveFormat = new WaveFormat(16000, 16, 1), BufferMilliseconds = 40 };
+            _in.DataAvailable += (_, e) =>
+            {
+                if (_pcm != null && e.BytesRecorded > 0 && _pcm.Length < 4_800_000)
+                {
+                    lock (_pcm) { _pcm.Write(e.Buffer, 0, e.BytesRecorded); }
+                }
+            };
+            _in.StartRecording();
+            return true;
+        }
+        catch { StopAndBuildWav(); return false; }
+    }
+
+    public byte[]? StopAndBuildWav()
+    {
+        var w = _in; _in = null;
+        if (w != null) { try { w.StopRecording(); } catch { } w.Dispose(); }
+        if (_pcm == null) return null;
+        byte[] pcm;
+        lock (_pcm) { pcm = _pcm.ToArray(); }
+        _pcm.Dispose(); _pcm = null;
+        if (pcm.Length < 1600) return null;
+        using var ms = new MemoryStream(pcm.Length + 44);
+        using var bw = new BinaryWriter(ms);
+        bw.Write("RIFF"u8); bw.Write(pcm.Length + 36);
+        bw.Write("WAVE"u8); bw.Write("fmt "u8);
+        bw.Write(16); bw.Write((short)1); bw.Write((short)1);
+        bw.Write(16000); bw.Write(32000); bw.Write((short)2); bw.Write((short)16);
+        bw.Write("data"u8); bw.Write(pcm.Length); bw.Write(pcm);
+        return ms.ToArray();
+    }
 }

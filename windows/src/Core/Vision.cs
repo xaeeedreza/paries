@@ -13,12 +13,17 @@ namespace GeminiLive.Core;
 /// </summary>
 public sealed class Vision
 {
-    public static readonly string[] Models = { "gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-3.6-flash", "gemini-3.8-flash" };
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(12) };
+    public static readonly string[] Models = { "gemini-4-neon", "gemini-4-helium", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-3.8-flash", "gemini-3.5-flash-lite" };
+    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(18) };
     private static readonly ConcurrentDictionary<string, DateTime> CooldownUntilUtc = new(StringComparer.OrdinalIgnoreCase);
     private readonly Func<string> _key;
+    private readonly Func<AppSettings?>? _settings;
 
-    public Vision(Func<string> apiKey) { _key = apiKey; }
+    public Vision(Func<string> apiKey, Func<AppSettings?>? settingsProvider = null)
+    {
+        _key = apiKey;
+        _settings = settingsProvider;
+    }
 
     public sealed record Result(string Text, string Model, int ElapsedMs);
 
@@ -32,10 +37,13 @@ public sealed class Vision
 
     public async Task<Result> GenerateAsync(string system, IEnumerable<JsonObject> parts, bool json, CancellationToken ct, string[]? modelsOverride = null)
     {
+        var s = _settings?.Invoke();
+        bool useRelay = s != null && s.UseRelay && !string.IsNullOrWhiteSpace(s.RelayUrl);
         var key = _key();
-        if (string.IsNullOrWhiteSpace(key)) throw new InvalidOperationException("Gemini API key is not configured.");
+        if (!useRelay && string.IsNullOrWhiteSpace(key)) throw new InvalidOperationException("Gemini API key or Cloudflare Relay is not configured.");
         var partsSnapshot = parts.Select(p => p.ToJsonString()).ToArray();
-        var pool = (modelsOverride ?? Models).ToList();
+        var preferred = s?.GeminiModel;
+        var pool = (modelsOverride ?? (string.IsNullOrWhiteSpace(preferred) ? Models : new[] { preferred! }.Concat(Models).Distinct().ToArray())).ToList();
 
         // Put non-cooling models first; if ALL models are cooling down, still try primary once!
         var active = pool.Where(m => !IsCoolingDown(m)).ToList();
@@ -65,8 +73,12 @@ public sealed class Vision
                     ["contents"] = new JsonArray(new JsonObject { ["role"] = "user", ["parts"] = clonedParts }),
                 };
                 if (json) body["generationConfig"] = new JsonObject { ["responseMimeType"] = "application/json" };
-                using var req = new HttpRequestMessage(HttpMethod.Post, $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
-                req.Headers.Add("x-goog-api-key", key);
+                var url = useRelay
+                    ? $"{s!.RelayUrl.Trim().TrimEnd('/')}/gemini/v1beta/models/{model}:generateContent"
+                    : $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent";
+                using var req = new HttpRequestMessage(HttpMethod.Post, url);
+                if (useRelay) req.Headers.Add("X-Paries-Token", ConfigStore.GetRelayToken());
+                else req.Headers.Add("x-goog-api-key", key);
                 req.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
                 using var resp = await Http.SendAsync(req, perModelCts.Token).ConfigureAwait(false);
                 var txt = await resp.Content.ReadAsStringAsync(perModelCts.Token).ConfigureAwait(false);

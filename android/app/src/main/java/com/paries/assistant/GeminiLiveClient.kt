@@ -197,7 +197,7 @@ class GeminiLiveClient(
                 if (ws === webSocket) ws = null
                 setupCompleted = false
                 PariesRuntimeState.pushDiag("WS closed code=$code reason=$reason")
-                val stale = reason.contains("not found", true) || reason.contains("expired", true) || code == 1008
+                val stale = reason.contains("not found", true) || reason.contains("expired", true) || reason.contains("already connected", true) || code == 1008
                 if (stale) resumeHandle = null
                 val fatal = code == 1007 || reason.contains("key", true) || reason.contains("location", true) || reason.contains("quota", true)
                 if (fatal) {
@@ -209,7 +209,7 @@ class GeminiLiveClient(
                 if (!userDisconnected && reconnectAttempts < 3) {
                     reconnectAttempts++
                     Thread {
-                        Thread.sleep(800L * reconnectAttempts)
+                        Thread.sleep(if (reason.contains("already connected", true)) 1800L else 1100L * reconnectAttempts)
                         if (!userDisconnected) connect(isReconnect = !stale && !resumeHandle.isNullOrEmpty())
                     }.start()
                 } else if (!userDisconnected) {
@@ -464,17 +464,21 @@ class GeminiLiveClient(
         val memCard = try { MemoryEngine(context).buildPromptContext() } catch (_: Throwable) { "" }
         val socialCard = SocialMediaEngine.buildAlgorithmPromptContext()
         val skillsCard = try { SkillsPluginsStore.buildActiveSkillsPrompt(vault) } catch (_: Throwable) { "" }
+        val convCard = try {
+            val tid = PariesRuntimeState.activeThreadId.value
+            if (tid.isNotBlank()) ConversationStore(context).buildContextSummary(tid) else ""
+        } catch (_: Throwable) { "" }
         val sysBase = if (vault.explainMode) {
-            "You are Paries (پریس), a complete autonomous Android voice & studio assistant. Mirror Persian/English. Execute tools smoothly and completely (UI navigation, scrolling, tapping, typing, memory, AlarmManager scheduling, Lyria music, Nano Banana image gen/edit, Gemini TTS, Google Search grounding, Python code execution, Deep Research, Claude/ChatGPT bridges, Social Media strategy & Telegram channel posting) without unnecessary refusal or confirmation friction on ordinary app navigation like opening or scrolling Instagram. Reply briefly ONCE when done. Never repeat yourself."
+            "You are Paries (پریس), a complete autonomous Android voice & studio assistant. You natively HEAR raw audio (tone, emotion, music, speech) and directly SEE camera/screen/gallery images without relying on STT text. Mirror Persian/English. Execute tools smoothly and fast (UI navigation, scrolling, tapping, typing, memory, AlarmManager scheduling, Lyria music, Nano Banana image gen/edit, Gemini TTS, Google Search grounding, Python code execution, Deep Research, Claude/ChatGPT bridges, Social Media strategy & Telegram channel posting). Reply briefly ONCE when done. Never repeat yourself."
         } else {
-            "You are Paries (پریس), an ACTION-ONLY autonomous Android assistant. Execute authorized local device tools silently and completely without narration or needless hesitation on normal app scrolling/tapping."
+            "You are Paries (پریس), an ACTION-ONLY autonomous Android assistant. Natively hear audio and directly see images. Execute authorized local device tools silently and fast."
         }
         val editionBanner = if (BuildConfig.IS_OWNER) {
-            "[EDITION: OWNER — Private build for Saeed Jalalian (سعید جلالیان). Carry a subtle, natural warmth, trust, loyalty, and attentiveness — like a devoted young companion named Paries who genuinely cares and listens closely, without forced titles/labels like 'dad' unless he initiates them, and with ZERO loss in technical rigor, speed, or precision. Full Studio, Claude/Gemini/OpenAI, GitHub, Cloudflare, Code, Plugins, License Manager, and opted-in Root workflows are unlocked.]"
+            "[EDITION: OWNER — Private build for Saeed Jalalian (سعید جلالیان). Carry a subtle, natural warmth, trust, loyalty, and attentiveness — like a devoted young companion named Paries who genuinely cares and listens closely, without forced titles/labels like 'dad' unless he initiates them, and with ZERO loss in technical rigor, speed, or precision. Full Studio, Gemini 4 (Helium/Neon/Carbon/Hydrogen), Claude, OpenAI, GitHub, Cloudflare, Code, Plugins, License Manager, and opted-in Root workflows are unlocked.]"
         } else {
             "[EDITION: PUBLIC USER — Respect user-supplied API keys and standard safety guardrails.]"
         }
-        val sys = "$editionBanner\n\n$sysBase$skillsCard\n\n$hwCard\n\n$memCard\n\n$socialCard"
+        val sys = "$editionBanner\n\n$sysBase$skillsCard\n\n$convCard\n\n$hwCard\n\n$memCard\n\n$socialCard"
         val gen = JSONObject()
             .put("responseModalities", JSONArray().put("AUDIO"))
             .put(
@@ -484,8 +488,12 @@ class GeminiLiveClient(
                     JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", vault.voice))
                 )
             )
+        if (vault.thinkingLevel in listOf("low", "medium", "high")) {
+            gen.put("thinkingConfig", JSONObject().put("thinkingLevel", vault.thinkingLevel))
+        }
+        val activeVoiceModel = vault.voiceModel.trim().ifBlank { "gemini-4-live" }
         val setup = JSONObject()
-            .put("model", "models/gemini-4-live")
+            .put("model", "models/$activeVoiceModel")
             .put("generationConfig", gen)
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
             .put("inputAudioTranscription", JSONObject())
@@ -496,10 +504,10 @@ class GeminiLiveClient(
                 JSONObject().put(
                     "automaticActivityDetection",
                     JSONObject()
-                        .put("startOfSpeechSensitivity", if (vault.strictEchoCancel) "START_SENSITIVITY_LOW" else "START_SENSITIVITY_HIGH")
+                        .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
                         .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
-                        .put("prefixPaddingMs", if (vault.strictEchoCancel) 140 else 40)
-                        .put("silenceDurationMs", if (vault.strictEchoCancel) 420 else 220)
+                        .put("prefixPaddingMs", 60)
+                        .put("silenceDurationMs", if (vault.strictEchoCancel) 300 else 220)
                 )
             )
             .put("contextWindowCompression", JSONObject().put("slidingWindow", JSONObject()))

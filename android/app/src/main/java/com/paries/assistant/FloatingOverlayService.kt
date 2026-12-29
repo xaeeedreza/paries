@@ -72,6 +72,7 @@ object PariesRuntimeState {
     val transcript = MutableStateFlow<List<Pair<String, String>>>(emptyList())
     val lastGeneratedImage = MutableStateFlow<Bitmap?>(null)
     val estimatedRttMs = MutableStateFlow(0L)
+    val activeThreadId = MutableStateFlow("home_default")
     val diagLog = MutableStateFlow<List<String>>(emptyList())
 
     fun pushTranscript(role: String, text: String) {
@@ -230,6 +231,7 @@ class FloatingOverlayService : Service() {
         }
         val transcriptCb: (String, String) -> Unit = { role, text ->
             memory.recordTurn(role, text)
+            try { ConversationStore(this).appendMessage(PariesRuntimeState.activeThreadId.value, role, text) } catch (_: Throwable) {}
             mainHandler.post { PariesRuntimeState.pushTranscript(role, text) }
         }
 
@@ -510,7 +512,7 @@ class FloatingOverlayService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.paries_avatar)
-            .setContentTitle("Paries${if (BuildConfig.IS_OWNER) " Owner" else ""} · پریس v5.1.1")
+            .setContentTitle("Paries${if (BuildConfig.IS_OWNER) " Owner" else ""} · پریس v5.2.0")
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(openIntent)
