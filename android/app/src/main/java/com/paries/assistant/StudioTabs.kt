@@ -74,11 +74,19 @@ fun StudioTab(
         }
 
         if (subTab == "fleet") {
+            var licenses by remember { mutableStateOf<List<LicenseRecord>>(emptyList()) }
+            var inbox by remember { mutableStateOf<List<SupportMessageItem>>(emptyList()) }
+            var licMsg by remember { mutableStateOf("") }
+
             StudioCard("🖥 داشبورد زنده همه دستگاه‌ها (Cloudflare KV · PARIES_FLEET)") {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     StudioChip("🔄 به‌روزرسانی ناوگان", Modifier.weight(1f), active = true) {
                         FleetClient.sendHeartbeat(ctx, vault, PariesRuntimeState.connState.value, PariesRuntimeState.statusLabel.value, PariesRuntimeState.estimatedRttMs.value)
                         FleetClient.fetchDevices(vault) { ok, msg, list -> fleetMsg = msg; if (ok) fleetDevices = list }
+                        if (BuildConfig.IS_OWNER) {
+                            LicenseManager.fetchLicenses(vault) { ok, msg, list -> licMsg = msg; if (ok) licenses = list }
+                            LicenseManager.fetchInbox(vault) { ok, _, list -> if (ok) inbox = list }
+                        }
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -94,6 +102,72 @@ fun StudioTab(
                             Text("${if (alive) "🟢" else "⚪"} ${d.name} [${d.edition.uppercase()}]", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
                             Text("${d.platform} · v${d.version} · PoP: ${d.cfColo} · ${if (d.batteryPct >= 0) "🔋${d.batteryPct}%" else ""}", color = Color(0xFFBBDDF7), fontSize = 10.sp)
                             Text("وضعیت: ${d.status} ${if (d.activeAction.isNotBlank()) "— ${d.activeAction}" else ""} · RTT ${d.rttMs}ms · ${agoSec}s پیش", color = Color(0xFF93E5FF), fontSize = 10.sp)
+                        }
+                    }
+                }
+            }
+
+            if (BuildConfig.IS_OWNER) {
+                StudioCard("🔐 کنترل لایسنس ۱۴ساعته کاربران (فقط مالک)") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        StudioChip("🔄 لیست کاربران", Modifier.weight(1f), active = true) {
+                            LicenseManager.fetchLicenses(vault) { ok, msg, list -> licMsg = msg; if (ok) licenses = list }
+                        }
+                        StudioChip("🔒 قفل همه قبلی‌ها", Modifier.weight(1f)) {
+                            LicenseManager.lockAllExistingUsers(vault) { _, m ->
+                                licMsg = m
+                                LicenseManager.fetchLicenses(vault) { ok, _, list -> if (ok) licenses = list }
+                            }
+                        }
+                    }
+                    if (licMsg.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(licMsg, color = Color(0xFFFFD166), fontSize = 10.5.sp)
+                    }
+                    licenses.forEach { rec ->
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x4403162D)).padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text("${if (rec.locked) "🔒" else if (rec.approved) "✅" else "⏳"} ${rec.name} (${rec.deviceId})", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            Text("${rec.platform} · v${rec.version} · ${rec.reason} · ${LicenseManager.formatRemaining(rec.remainingMs)}", color = Color(0xFFBBDDF7), fontSize = 9.8.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                                StudioChip("تأیید", Modifier.weight(1f), active = rec.approved) {
+                                    LicenseManager.setLicenseAction(vault, rec.deviceId, "approve") { _, m -> licMsg = m; LicenseManager.fetchLicenses(vault) { ok, _, l -> if (ok) licenses = l } }
+                                }
+                                StudioChip("قفل", Modifier.weight(1f)) {
+                                    LicenseManager.setLicenseAction(vault, rec.deviceId, "revoke") { _, m -> licMsg = m; LicenseManager.fetchLicenses(vault) { ok, _, l -> if (ok) licenses = l } }
+                                }
+                                StudioChip("+۲۴س", Modifier.weight(1f)) {
+                                    LicenseManager.setLicenseAction(vault, rec.deviceId, "extend24h") { _, m -> licMsg = m; LicenseManager.fetchLicenses(vault) { ok, _, l -> if (ok) licenses = l } }
+                                }
+                                StudioChip("ریست ۱۴س", Modifier.weight(1f)) {
+                                    LicenseManager.setLicenseAction(vault, rec.deviceId, "reset14h") { _, m -> licMsg = m; LicenseManager.fetchLicenses(vault) { ok, _, l -> if (ok) licenses = l } }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                StudioCard("📬 صندوق پیام‌های خرید / تمدید (${inbox.size})") {
+                    StudioChip("🔄 دریافت پیام‌ها", Modifier.fillMaxWidth(), active = true) {
+                        LicenseManager.fetchInbox(vault) { ok, msg, list -> licMsg = msg; if (ok) inbox = list }
+                    }
+                    if (inbox.isEmpty()) {
+                        Text("پیامی در صندوق نیست.", color = Color(0x99CBE7FF), fontSize = 10.5.sp, modifier = Modifier.padding(top = 4.dp))
+                    }
+                    inbox.forEach { m ->
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x4403162D)).padding(8.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("${m.name.ifBlank { "کاربر" }} · ${m.contact}", color = Color(0xFFFFD166), fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                                Text("حذف", color = Color(0xFFFF6B8A), fontSize = 10.5.sp, modifier = Modifier.clickable {
+                                    LicenseManager.deleteInbox(vault, m.id) { ok -> if (ok) inbox = inbox.filterNot { it.id == m.id } }
+                                }.padding(4.dp))
+                            }
+                            Text(m.message, color = Color.White, fontSize = 11.sp)
+                            Text("دستگاه: ${m.deviceId} · ${m.platform} v${m.version}", color = Color(0xFF93E5FF), fontSize = 9.5.sp)
                         }
                     }
                 }

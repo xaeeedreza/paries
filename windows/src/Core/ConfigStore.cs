@@ -23,10 +23,18 @@ public sealed class AppSettings
     public bool ShowFloatingOrb { get; set; } = true;
     public bool KeepAliveInBackground { get; set; } = true;
     public double OrbOpacity { get; set; } = 0.94;
-    public string AiProvider { get; set; } = "auto"; // auto | gemini | openai
+    public string AiProvider { get; set; } = "auto"; // auto | gemini | claude | openai
+    public string ClaudeModel { get; set; } = "claude-sonnet-4-5";
     public string VoiceEngine { get; set; } = "dual"; // dual | gemini | openai
     public bool UseRelay { get; set; } = false;
     public string RelayUrl { get; set; } = "";
+    public string GitHubOwner { get; set; } = "";
+    public string GitHubRepo { get; set; } = "";
+    public string CloudflareAccountId { get; set; } = "";
+    public long TrialFirstSeenLocalMs { get; set; } = 0;
+    public long LastServerCheckMs { get; set; } = 0;
+    public bool TrialApprovedCached { get; set; } = false;
+    public bool TrialRevokedCached { get; set; } = false;
 }
 
 /// <summary>DPAPI-encrypted API key vault (compatible with %LOCALAPPDATA%\GeminiVoiceAgent\config.dpapi) + app settings.</summary>
@@ -181,6 +189,72 @@ public static class ConfigStore
         var existing = ReadDpapiDict().ToDictionary(kv => kv.Key, kv => (object)kv.Value);
         existing["relay_token"] = token.Trim();
         WriteDpapiDict(existing);
+    }
+
+    public static string GetSecretValue(string field, string? envVar = null)
+    {
+        var d = ReadDpapiDict();
+        if (d.TryGetValue(field, out var el) && el.ValueKind == JsonValueKind.String)
+        {
+            var s = (el.GetString() ?? "").Trim();
+            if (s.Length > 0) return s;
+        }
+        return envVar != null ? (Environment.GetEnvironmentVariable(envVar) ?? "").Trim() : "";
+    }
+
+    public static void SaveSecretValue(string field, string value)
+    {
+        var existing = ReadDpapiDict().ToDictionary(kv => kv.Key, kv => (object)kv.Value);
+        existing[field] = value.Trim();
+        WriteDpapiDict(existing);
+    }
+
+    public static void ClearSecretValue(string field)
+    {
+        var existing = ReadDpapiDict().ToDictionary(kv => kv.Key, kv => (object)kv.Value);
+        if (existing.Remove(field))
+        {
+            if (existing.Count > 0) WriteDpapiDict(existing);
+            else if (File.Exists(KeyFile)) File.Delete(KeyFile);
+        }
+    }
+
+    public static string GetClaudeKey() => GetSecretValue("claude_api_key", "ANTHROPIC_API_KEY");
+    public static void SaveClaudeKey(string key)
+    {
+        var clean = key.Trim();
+        if (clean.Length < 15 || clean.Any(char.IsWhiteSpace)) throw new ArgumentException("فرمت کلید Claude نامعتبر است (با sk-ant- شروع می‌شود).");
+        SaveSecretValue("claude_api_key", clean);
+    }
+    public static void ClearClaudeKey() => ClearSecretValue("claude_api_key");
+    public static (bool Configured, string Source, string Masked) GetClaudeKeyStatus()
+    {
+        var k = GetClaudeKey();
+        return k.Length > 0 ? (true, "DPAPI Vault", Mask(k)) : (false, "None", "");
+    }
+
+    public static string GetGitHubToken() => GetSecretValue("github_pat", "GH_TOKEN");
+    public static void SaveGitHubToken(string tok) => SaveSecretValue("github_pat", tok);
+    public static string GetCloudflareToken() => GetSecretValue("cf_api_token", "CLOUDFLARE_API_TOKEN");
+    public static void SaveCloudflareToken(string tok) => SaveSecretValue("cf_api_token", tok);
+
+    public static async Task<(bool Ok, string Message)> TestClaudeKeyAsync(AppSettings settings, string? candidate = null, string model = "claude-sonnet-4-5")
+    {
+        var key = string.IsNullOrWhiteSpace(candidate) ? GetClaudeKey() : candidate.Trim();
+        bool useRelay = settings.UseRelay && !string.IsNullOrWhiteSpace(settings.RelayUrl);
+        if (!useRelay && string.IsNullOrWhiteSpace(key)) return (false, "کلید Claude (sk-ant-...) وارد نشده است.");
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(18) };
+        var url = useRelay ? $"{settings.RelayUrl.Trim().TrimEnd('/')}/claude/v1/messages" : "https://api.anthropic.com/v1/messages";
+        var body = JsonSerializer.Serialize(new { model = string.IsNullOrWhiteSpace(model) ? "claude-sonnet-4-5" : model, max_tokens = 16, messages = new[] { new { role = "user", content = "OK" } } });
+        using var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+        req.Headers.Add("anthropic-version", "2023-06-01");
+        if (useRelay) req.Headers.Add("X-Paries-Token", GetRelayToken());
+        if (!string.IsNullOrWhiteSpace(key)) req.Headers.Add("x-api-key", key);
+        using var resp = await http.SendAsync(req).ConfigureAwait(false);
+        var raw = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode) return (false, $"Claude HTTP {(int)resp.StatusCode} ({sw.ElapsedMilliseconds}ms): {(raw.Length > 140 ? raw[..140] : raw)}");
+        return (true, $"Claude متصل شد ({sw.ElapsedMilliseconds}ms) · {model} ✓");
     }
 
     public static async Task<(bool Ok, string Message)> TestRelayAsync(string relayUrl)

@@ -24,17 +24,23 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
-      - name: Publish Paries Windows x64
+      - name: Publish Paries Windows x64 (User + Owner Editions)
         shell: pwsh
         run: |
           $tag = "${{ github.event.inputs.release_tag }}"
           if (-not $tag -and "${{ github.ref_type }}" -eq "tag") { $tag = "${{ github.ref_name }}" }
-          if (-not $tag) { $tag = "v4.0.0" }
-          New-Item -ItemType Directory -Force -Path dist/win-x64, out | Out-Null
-          dotnet publish windows/src/App/GeminiLive.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/win-x64
-          Copy-Item windows/blender_bridge/paries_bridge_autostart.py dist/win-x64/paries_bridge_autostart.py -Force
-          Copy-Item dist/win-x64/Paries.exe "out/Paries-$tag-windows-x64.exe" -Force
-          Compress-Archive -Path dist/win-x64/* -DestinationPath "out/Paries-$tag-windows-x64.zip" -Force
+          if (-not $tag) { $tag = "v5.1.1" }
+          New-Item -ItemType Directory -Force -Path dist/win-user, dist/win-owner, out | Out-Null
+          dotnet publish windows/src/App/GeminiLive.App.csproj -c Release -r win-x64 --self-contained true -p:PariesEdition=user -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/win-user
+          Copy-Item windows/blender_bridge/paries_bridge_autostart.py dist/win-user/paries_bridge_autostart.py -Force
+          Copy-Item dist/win-user/Paries.exe "out/Paries-$tag-windows-x64-user.exe" -Force
+          Compress-Archive -Path dist/win-user/* -DestinationPath "out/Paries-$tag-windows-x64-user.zip" -Force
+
+          dotnet publish windows/src/App/GeminiLive.App.csproj -c Release -r win-x64 --self-contained true -p:PariesEdition=owner -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/win-owner
+          Copy-Item windows/blender_bridge/paries_bridge_autostart.py dist/win-owner/paries_bridge_autostart.py -Force
+          Copy-Item dist/win-owner/Paries.exe "out/Paries-$tag-windows-x64-owner.exe" -Force
+          Compress-Archive -Path dist/win-owner/* -DestinationPath "out/Paries-$tag-windows-x64-owner.zip" -Force
+
           Get-ChildItem out | Format-Table Name, Length -AutoSize
 
       - uses: actions/upload-artifact@v4
@@ -211,25 +217,26 @@ jobs:
           if [ -z "$TAG" ] && [ "${{ github.ref_type }}" = "tag" ]; then TAG="${{ github.ref_name }}"; fi
           if [ -z "$TAG" ]; then TAG="v4.0.0"; fi
           cat <<'EOF' > RELEASE_NOTES.md
-          # Paries · پریس __TAG__ — Quad-Platform Multimodal AI Robot
+          # Paries · پریس __TAG__ — Quad-Edition Suite (User + Owner · Win / Android / Linux / macOS / iOS)
 
-          نسخهٔ ارتقایافتهٔ چهارپلتفرمی **پریس (Paries __TAG__)** با پشتیبانی همزمان از **Gemini + OpenAI ChatGPT**، **دوربین زنده**، **پیوست و تحلیل فایل/عکس/ویدیو**، **تولید تصویر/فایل/ویدیو**، **نگه‌داشتن دکمه (`locate_and_hold` / `mouse_hold` / `key_hold`)**، **UIA Tree**، **ضربدر بستن دکمه شناور (`✕`)**، و **راهنمای مرحله‌به‌مرحله تنظیمات درون برنامه**.
+          ## تغییرات کلیدی در __TAG__
+          - **رفع قطعی مشکل صدای ضعیف تماس اندروید (`AudioEngine.kt`):** خروجی تماس در حالت `MODE_IN_COMMUNICATION` قبلاً روی گوشی‌کوچک (`Earpiece`) می‌رفت؛ در `__TAG__` خروجی به شکل هوشمند روی **اسپیکر اصلی (`TYPE_BUILTIN_SPEAKER`)** یا هندزفری متصل هدایت می‌شود + کلید تغییر اسپیکر و **تقویت هوشمند حجم صدا (`1.0x–2.2x` Soft-Limiter)**.
+          - **پشتیبانی کامل از Claude (Anthropic) API در همه ۵ پلتفرم + کلودفلر Relay (`/claude/*`):** کلید `sk-ant-...`، انتخاب مدل (`claude-sonnet-4-5`, `claude-opus-4-5`, `claude-haiku-4-5`)، چت، استودیو کد، مهارت‌ها (`Skills`) و ابزار صوتی `ask_claude`.
+          - **نسخه مالک (`OWNER`) مستقل برای ویندوز و اندروید:** بیلدهای جداگانه `Paries-__TAG__-windows-x64-owner.exe/.zip` و `Paries-__TAG__-android-owner.apk` با نشان طلایی، بدون قفل آزمایشی، همراه با کنترل کامل لایسنس‌ها و صندوق پیام‌های خرید + استودیو کدنویسی کامل.
+          - **استودیو کدنویسی پیشرفته (اندروید و ویندوز):** تولید کد چندمدله (`Claude` / `Gemini` / `OpenAI`)، سیستم **Skills & Plugins (Webhook/MCP HTTP)**، رابط شبکه‌های اجتماعی، پل مستقیم **GitHub & Cloudflare**، و **پیش‌نمایش تعاملی تمام‌دسترسی WebView در اندروید** (تمام‌صفحه، نوار آدرس، برگشت/جلو، ریلود، حالت موبایل/دسکتاپ، زوم، `alert`/`confirm`/`prompt`، آپلود فایل، کنسول زنده).
+          - **قفل آزمایشی ۱۴ ساعته سروری برای نسخه‌های `USER` + پیام مستقیم به مالک:** بر مبنای زمان UTC سرور (`Cloudflare Worker KV`)؛ غیرقابل‌دورزدن با تغییر ساعت گوشی؛ قابلیت قفل/تأیید/تمدید/قفل همه نسخه‌های قبلی از داخل پنل مالک + فرم «ارسال پیام به مالک برای خرید/تمدید».
 
           ## دانلود مستقیم (Assets)
-          - **Windows (x64):** `Paries-__TAG__-windows-x64.exe` و `Paries-__TAG__-windows-x64.zip` (همراه با `paries_bridge_autostart.py` v2)
-          - **Android (APK):** `Paries-__TAG__-android-universal.apk`
-          - **Linux (x64 tar.gz):** `Paries-__TAG__-linux-x64.tar.gz` *(Avalonia .NET 10 + X11/Wayland + xdotool/grim/ffmpeg)*
-          - **macOS (Universal DMG & ZIP):** `Paries-__TAG__-macos-universal.dmg` و `Paries-__TAG__-macos-universal.zip`
-          - **iOS (Unsigned IPA):** `Paries-__TAG__-ios-unsigned.ipa` *(نیاز به ساین/سایدلود؛ دکمه شناور سراسری خارج از اپ توسط سندباکس اپل محدود است)*
+          - **Windows (USER):** `Paries-__TAG__-windows-x64-user.exe` / `.zip`
+          - **Windows (OWNER):** `Paries-__TAG__-windows-x64-owner.exe` / `.zip`
+          - **Android (USER):** `Paries-__TAG__-android-user.apk`
+          - **Android (OWNER):** `Paries-__TAG__-android-owner.apk`
+          - **Linux (x64):** `Paries-__TAG__-linux-x64.tar.gz`
+          - **macOS (Universal):** `Paries-__TAG__-macos-universal.dmg` / `.zip`
+          - **iOS (Unsigned IPA):** `Paries-__TAG__-ios-unsigned.ipa`
           - **Checksums:** `SHA256SUMS.txt`
 
-          ## رفع اشکال‌های کلیدی در __TAG__
-          - **اندروید — رفع گیر کردن روی «در حال اتصال...»:** حالت اتصال سه‌مرحله‌ای، اجبار `HTTP/1.1` در OkHttp برای عبور سالم از VPNها، تایم‌اوت `15s`، صف پیام‌ها تا `setupComplete`، باکس لاگ زنده قابل کپی، نمایش دقیق خطای کلید/VPN/موقعیت جغرافیایی (`400`/`403`)
-          - **اندروید — کلید API و Dual-AI:** تأیید سبز/قرمز هنگام ذخیره، نمایش/مخفی کلید، دکمه «تست اتصال»، توضیح فرمت‌های مجاز (`AIza...` / `AQ....` / `sk-...`)، پشتیبانی همزمان از **Gemini و ChatGPT**
-          - **اندروید — دکمه شناور و راهنما:** علامت **`✕` قرمز** پایین صفحه با ویبره برای پاک کردن دکمه شناور هنگام کشیدن، راهنمای فارسی داخل برنامه قبل از رفتن به Settings (Overlay / Accessibility / Screen Capture / Battery)، `onTaskRemoved` برای فعال‌ماندن خارج از برنامه، **دوربین زنده Camera2** و چسباندن کامل RTL
-          - **ویندوز — ابزارهای حرفه‌ای (۴۷ ابزار):** افزودن `mouse_hold`، `locate_and_hold` (برای ضبط وویس تلگرام/واتساپ + قفل هندزفری با `drag_offset_y=-90`)، `key_hold`، `uia_inspect`، `uia_click`، `inspect_camera`، `generate_image`، `generate_video`، `analyze_media`، `ask_chatgpt`، پیوست فایل/ویدیو/PDF/کد و قفل `WS_EX_NOACTIVATE` روی دکمه شناور (دیگر هرگز فوکوس را از تلگرام/بلندر نمی‌دزدد!)
-          - **macOS و iOS:** هم‌ترازی کامل (`connState`, `pendingTexts`, `15s` watchdog, لاگ عیب‌یابی، تست کلید Gemini + ChatGPT، دوربین زنده `AVCaptureSession`، پیوست فایل/ویدیو، تولید تصویر/فایل، RTL، راهنمای مجوزها، و `mouseHold` + دکمه `✕` در مک)
-          - **امنیت:** هیچ کلید API داخل بیلدها قرار ندارد؛ هر کاربر کلیدهای شخصی خود را در گاوصندوق رمزنگاری‌شده دستگاه ذخیره می‌کند.
+          > نکته امنیتی: هیچ کلید API یا `RELAY_TOKEN` در کدها و فایل‌های نصبی قرار ندارد. پنل مدیریت لایسنس‌ها، صندوق پیام‌ها، ناوگان و پروکسی Relay بدون `RELAY_TOKEN` اختصاصی مالک هیچ دسترسی نمی‌دهند.
           EOF
           sed -i "s/__TAG__/${TAG}/g" RELEASE_NOTES.md
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then

@@ -9,11 +9,12 @@ public sealed class LinuxVault
 {
     public string GeminiKey { get; set; } = "";
     public string OpenAiKey { get; set; } = "";
+    public string ClaudeKey { get; set; } = "";
     public string RelayUrl { get; set; } = "";
     public string RelayToken { get; set; } = "";
     public bool UseRelay { get; set; } = false;
     public string VoiceEngine { get; set; } = "dual"; // dual | gemini | openai
-    public string AiProvider { get; set; } = "auto";  // auto | gemini | openai
+    public string AiProvider { get; set; } = "auto";  // auto | gemini | claude | openai
     public string Voice { get; set; } = "Puck";
 
     private static string FilePath => Path.Combine(
@@ -31,6 +32,7 @@ public sealed class LinuxVault
         {
             GeminiKey = Environment.GetEnvironmentVariable("GEMINI_API_KEY") ?? "",
             OpenAiKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY") ?? "",
+            ClaudeKey = Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY") ?? "",
             RelayToken = Environment.GetEnvironmentVariable("PARIES_RELAY_TOKEN") ?? "",
         };
     }

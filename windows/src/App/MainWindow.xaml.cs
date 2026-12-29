@@ -37,13 +37,20 @@ public partial class MainWindow : Window
     private System.Windows.Forms.NotifyIcon? _tray;
     private FloatingOrbWindow? _orb;
     private bool _reallyClosing;
+    private string _studioLang = "HTML/CSS/JS";
+    private string _studioModel = "claude-sonnet-4-5";
+#if OWNER_EDITION
+    private const bool IsOwnerEdition = true;
+#else
+    private const bool IsOwnerEdition = false;
+#endif
 
     public MainWindow(string? autoCapturePath = null)
     {
         InitializeComponent();
         _autoCapturePath = autoCapturePath;
         _settings = ConfigStore.LoadSettings();
-        _engine = new AgentEngine(_settings);
+        _engine = new AgentEngine(_settings) { IsOwner = IsOwnerEdition };
 
         // Fit height nicely on 768p laptops
         var wa = SystemParameters.WorkArea;
@@ -105,6 +112,21 @@ public partial class MainWindow : Window
         {
             AdminChip.Content = "🛡️ عادی";
         }
+        if (IsOwnerEdition)
+        {
+            HeroTitle.Text = "پریس مالک · Owner";
+            HeroTitle.Foreground = new SolidColorBrush(MediaColor.FromRgb(0xFF, 0xD1, 0x66));
+            StudioBanner.Text = "⚡ Paries Owner IDE (Claude · Gemini · OpenAI)";
+            StudioBanner.Foreground = new SolidColorBrush(MediaColor.FromRgb(0xFF, 0xD1, 0x66));
+            LockAllBtn.Visibility = Visibility.Visible;
+        }
+        else if (_autoCapturePath.IsNullOrEmpty())
+        {
+            _ = CheckLicenseGateAsync();
+        }
+        StudioCodeBox.Text = "<!doctype html><html dir='rtl'><head><meta charset='utf-8'><style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#072b59,#00a8ff);color:#fff;font-family:sans-serif}button{padding:12px 24px;border-radius:12px;border:0;background:#22e58b;color:#041019;font-weight:bold;cursor:pointer}</style></head><body><div style='text-align:center'><h2>استودیو پریس ویندوز v5.1.1</h2><button onclick=\"alert('پیش‌نمایش زنده فعال است ✓')\">تست JS</button></div></body></html>";
+        RenderSkills();
+        _ = CloudDevService.SendFleetHeartbeatAsync(_settings, IsOwnerEdition, "online", "ready");
         RefreshAmbient();
         if (!_autoCapturePath.IsNullOrEmpty())
         {
@@ -611,6 +633,13 @@ public partial class MainWindow : Window
             return;
         }
         if (txt.Length == 0) return;
+        if (_settings.AiProvider == "claude")
+        {
+            AddChat("user", txt, false);
+            var cl = await MediaAiService.AskClaudeAsync(_settings, txt, model: _settings.ClaudeModel);
+            AddChat(cl.Ok ? "model" : "sys", cl.Ok ? $"[{cl.Provider}]\n{cl.Text}" : $"⚠️ {cl.Error}", false);
+            return;
+        }
         if (_settings.AiProvider == "openai")
         {
             AddChat("user", txt, false);
@@ -631,6 +660,7 @@ public partial class MainWindow : Window
     private void HighlightDock(string tab)
     {
         ViewHome.Visibility = tab == "home" ? Visibility.Visible : Visibility.Collapsed;
+        ViewStudio.Visibility = tab == "studio" ? Visibility.Visible : Visibility.Collapsed;
         ViewTasks.Visibility = tab == "tasks" ? Visibility.Visible : Visibility.Collapsed;
         ViewWorkflows.Visibility = tab == "workflows" ? Visibility.Visible : Visibility.Collapsed;
         ViewMemory.Visibility = tab == "memory" ? Visibility.Visible : Visibility.Collapsed;
@@ -639,11 +669,13 @@ public partial class MainWindow : Window
         var elev = (System.Windows.Media.Brush)System.Windows.Application.Current.Resources["SurfaceElev"];
         var clear = MediaBrushes.Transparent;
         DockHome.Background = tab == "home" ? elev : clear;
+        DockStudio.Background = tab == "studio" ? elev : clear;
         DockTasks.Background = tab == "tasks" ? elev : clear;
         DockWf.Background = tab == "workflows" ? elev : clear;
         DockMem.Background = tab == "memory" ? elev : clear;
         DockSet.Background = tab == "settings" ? elev : clear;
 
+        if (tab == "studio") { RenderSkills(); RefreshFleet_Click(this, new RoutedEventArgs()); }
         if (tab == "tasks") RenderTasks();
         if (tab == "workflows") RenderWorkflows();
         if (tab == "memory") RenderMemory();
@@ -783,7 +815,16 @@ public partial class MainWindow : Window
             OaiStatusText.Foreground = ook ? new SolidColorBrush(MediaColor.FromRgb(0x22, 0xE5, 0x8B)) : (System.Windows.Media.Brush)System.Windows.Application.Current.Resources["Muted"];
         }
         if (ProviderStatusText != null)
-            ProviderStatusText.Text = $"موتور فعال: {(_settings.AiProvider == "openai" ? "ChatGPT (OpenAI)" : _settings.AiProvider == "gemini" ? "Gemini" : "خودکار (Gemini + ChatGPT)")}";
+            ProviderStatusText.Text = $"موتور فعال: {(_settings.AiProvider == "claude" ? "Claude (Anthropic)" : _settings.AiProvider == "openai" ? "ChatGPT (OpenAI)" : _settings.AiProvider == "gemini" ? "Gemini" : "خودکار (Gemini + Claude + GPT)")}";
+        var (cok, csrc, cmasked) = ConfigStore.GetClaudeKeyStatus();
+        if (ClaudeStatusText != null)
+        {
+            ClaudeStatusText.Text = cok ? $"✓ وضعیت Claude: {csrc} · {cmasked}" : "کلید Claude (sk-ant-...) وارد نشده (اختیاری).";
+            ClaudeStatusText.Foreground = cok ? new SolidColorBrush(MediaColor.FromRgb(0x22, 0xE5, 0x8B)) : (System.Windows.Media.Brush)System.Windows.Application.Current.Resources["Muted"];
+        }
+        if (GhOwnerBox != null && string.IsNullOrEmpty(GhOwnerBox.Text)) GhOwnerBox.Text = _settings.GitHubOwner;
+        if (GhRepoBox != null && string.IsNullOrEmpty(GhRepoBox.Text)) GhRepoBox.Text = _settings.GitHubRepo;
+        if (CfAccBox != null && string.IsNullOrEmpty(CfAccBox.Text)) CfAccBox.Text = _settings.CloudflareAccountId;
         if (VoiceEngineStatusText != null)
             VoiceEngineStatusText.Text = $"تماس صوتی: {(_settings.VoiceEngine == "openai" ? "فقط OpenAI Realtime" : _settings.VoiceEngine == "gemini" ? "فقط Gemini Live" : "دوکاناله خودکار")}";
         if (UseRelayCheck != null) UseRelayCheck.IsChecked = _settings.UseRelay;
@@ -883,6 +924,203 @@ public partial class MainWindow : Window
             ConfigStore.SaveSettings(_settings);
             RefreshKeyStatus();
         }
+    }
+
+    // -------------------------------------------------------------- Claude, Dev Studio, Skills, Fleet & 14h License
+
+    private async Task CheckLicenseGateAsync()
+    {
+        var st = await PariesLicenseClient.CheckAsync(_settings, IsOwnerEdition);
+        if (!IsOwnerEdition && st.Locked)
+        {
+            LockReasonText.Text = st.Reason switch
+            {
+                "revoked" => "دسترسی این دستگاه توسط مالک لغو شده است.",
+                "policy_cutoff" => "نسخه آزمایشی دستگاه‌های قبلی پایان یافته است.",
+                _ => "مهلت ۱۴ ساعته نسخه کاربری برای این دستگاه به پایان رسیده است."
+            };
+            LockDeviceText.Text = $"Device ID: {st.DeviceId}";
+            LockOverlay.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            LockOverlay.Visibility = Visibility.Collapsed;
+            if (!IsOwnerEdition && st.Reason != "approved")
+                LatencyText.Text = $"v5.1.1 · {PariesLicenseClient.FormatRemaining(st.RemainingMs)}";
+        }
+    }
+
+    private async void RecheckLicense_Click(object sender, RoutedEventArgs e) => await CheckLicenseGateAsync();
+
+    private async void SendBuyerMsg_Click(object sender, RoutedEventArgs e)
+    {
+        BuyerStatusText.Text = "در حال ارسال...";
+        var (ok, msg) = await PariesLicenseClient.SendSupportMessageAsync(_settings, BuyerNameBox.Text, BuyerContactBox.Text, BuyerMsgBox.Text);
+        BuyerStatusText.Text = msg;
+        BuyerStatusText.Foreground = new SolidColorBrush(ok ? MediaColor.FromRgb(0x6E, 0xE7, 0xB7) : MediaColor.FromRgb(0xFF, 0x6B, 0x8A));
+    }
+
+    private async void SaveClaude_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            ConfigStore.SaveClaudeKey(ClaudePassBox.Password);
+            ClaudePassBox.Password = "";
+            RefreshKeyStatus();
+            var (ok, msg) = await ConfigStore.TestClaudeKeyAsync(_settings, model: _settings.ClaudeModel);
+            ClaudeStatusText.Text = (ok ? "✓ " : "✗ ") + msg;
+            ClaudeStatusText.Foreground = new SolidColorBrush(ok ? MediaColor.FromRgb(0x22, 0xE5, 0x8B) : MediaColor.FromRgb(0xFF, 0x6B, 0x8A));
+        }
+        catch (Exception ex) { ClaudeStatusText.Text = "✗ " + ex.Message; }
+    }
+    private async void TestClaude_Click(object sender, RoutedEventArgs e)
+    {
+        ClaudeStatusText.Text = "در حال تست Claude...";
+        var (ok, msg) = await ConfigStore.TestClaudeKeyAsync(_settings, ClaudePassBox.Password, _settings.ClaudeModel);
+        ClaudeStatusText.Text = (ok ? "✓ " : "✗ ") + msg;
+        ClaudeStatusText.Foreground = new SolidColorBrush(ok ? MediaColor.FromRgb(0x22, 0xE5, 0x8B) : MediaColor.FromRgb(0xFF, 0x6B, 0x8A));
+    }
+    private void ClearClaude_Click(object sender, RoutedEventArgs e) { ConfigStore.ClearClaudeKey(); RefreshKeyStatus(); }
+
+    private void SaveDevTokens_Click(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrWhiteSpace(GhTokenBox.Password)) { ConfigStore.SaveGitHubToken(GhTokenBox.Password); GhTokenBox.Password = ""; }
+        if (!string.IsNullOrWhiteSpace(CfTokenBox.Password)) { ConfigStore.SaveCloudflareToken(CfTokenBox.Password); CfTokenBox.Password = ""; }
+        _settings.GitHubOwner = GhOwnerBox.Text.Trim();
+        _settings.GitHubRepo = GhRepoBox.Text.Trim();
+        _settings.CloudflareAccountId = CfAccBox.Text.Trim();
+        ConfigStore.SaveSettings(_settings);
+        DevTokenStatusText.Text = "✓ توکن‌ها و شناسه ریپو/کلودفلر امن در DPAPI ذخیره شدند.";
+    }
+
+    private void StudioLang_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is WpfButton b && b.Tag is string l) { _studioLang = l; StudioActiveInfo.Text = $"زبان: {_studioLang} · مدل: {_studioModel}"; }
+    }
+    private void StudioModel_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is WpfButton b && b.Tag is string m) { _studioModel = m; StudioActiveInfo.Text = $"زبان: {_studioLang} · مدل: {_studioModel}"; }
+    }
+    private async void StudioGen_Click(object sender, RoutedEventArgs e)
+    {
+        var p = StudioPromptBox.Text.Trim();
+        if (p.Length == 0) return;
+        StudioStatusText.Text = $"در حال تولید کد با {_studioModel} (+ Skills فعال)...";
+        var (ok, outCode, used) = await CloudDevService.GenerateCodeAsync(_settings, _studioLang, _studioModel, p);
+        if (ok) { StudioCodeBox.Text = outCode; StudioStatusText.Text = $"✓ کد تولید شد ({used})!"; }
+        else StudioStatusText.Text = $"⚠️ {outCode}";
+    }
+    private void StudioPreview_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var htmlPath = Path.Combine(Path.GetTempPath(), "paries_studio_preview.html");
+            File.WriteAllText(htmlPath, StudioCodeBox.Text);
+            var uri = new Uri(htmlPath).AbsoluteUri;
+            var edgePaths = new[] { @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", @"C:\Program Files\Microsoft\Edge\Application\msedge.exe" };
+            var edge = edgePaths.FirstOrDefault(File.Exists);
+            if (edge != null) Process.Start(new ProcessStartInfo(edge, $"--app=\"{uri}\" --window-size=980,720") { UseShellExecute = true });
+            else Process.Start(new ProcessStartInfo(htmlPath) { UseShellExecute = true });
+            StudioStatusText.Text = $"✓ پیش‌نمایش زنده باز شد: {htmlPath}";
+        }
+        catch (Exception ex) { StudioStatusText.Text = "⚠️ " + ex.Message; }
+    }
+    private void StudioSave_Click(object sender, RoutedEventArgs e)
+    {
+        var sfd = new Microsoft.Win32.SaveFileDialog { FileName = _studioLang == "Python" ? "main.py" : _studioLang == "C#/WPF" ? "Program.cs" : "index.html" };
+        if (sfd.ShowDialog() == true) { File.WriteAllText(sfd.FileName, StudioCodeBox.Text); StudioStatusText.Text = $"✓ ذخیره شد: {sfd.FileName}"; }
+    }
+    private void RenderSkills()
+    {
+        if (SkillsListPanel == null) return;
+        var b = SkillsPluginsStore.Load();
+        SkillsListPanel.Children.Clear();
+        foreach (var sk in b.Skills)
+        {
+            var row = new Grid { Margin = new Thickness(0, 2, 0, 2) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var cb = new System.Windows.Controls.CheckBox { Content = $"{sk.Name}", IsChecked = sk.Enabled, Foreground = (System.Windows.Media.Brush)System.Windows.Application.Current.Resources["Fg"] };
+            string sid = sk.Id;
+            cb.Click += (_, _) =>
+            {
+                var cur = SkillsPluginsStore.Load();
+                cur.Skills = cur.Skills.Select(x => x.Id == sid ? x with { Enabled = cb.IsChecked == true } : x).ToList();
+                SkillsPluginsStore.Save(cur);
+            };
+            row.Children.Add(cb);
+            if (!sk.Id.StartsWith("builtin_"))
+            {
+                var del = new WpfButton { Style = (Style)System.Windows.Application.Current.Resources["PillBtn"], Content = "✕", Padding = new Thickness(5, 1, 5, 1), FontSize = 9 };
+                del.Click += (_, _) =>
+                {
+                    var cur = SkillsPluginsStore.Load();
+                    cur.Skills = cur.Skills.Where(x => x.Id != sid).ToList();
+                    SkillsPluginsStore.Save(cur);
+                    RenderSkills();
+                };
+                Grid.SetColumn(del, 1); row.Children.Add(del);
+            }
+            SkillsListPanel.Children.Add(row);
+        }
+    }
+    private void AddSkill_Click(object sender, RoutedEventArgs e)
+    {
+        var n = SkillNameBox.Text.Trim(); var p = SkillPromptBox.Text.Trim();
+        if (n.Length == 0 || p.Length == 0) return;
+        var b = SkillsPluginsStore.Load();
+        b.Skills.Add(new PariesSkillItem($"sk_{Guid.NewGuid().ToString()[..8]}", n, p, true));
+        SkillsPluginsStore.Save(b);
+        SkillNameBox.Text = ""; SkillPromptBox.Text = "";
+        RenderSkills();
+    }
+    private async void StudioListRepos_Click(object sender, RoutedEventArgs e) { var (_, t) = await CloudDevService.ListGitHubReposAsync(ConfigStore.GetGitHubToken()); StudioCloudLog.Text = t; }
+    private async void StudioPushFile_Click(object sender, RoutedEventArgs e) { var (_, t) = await CloudDevService.PushGitHubFileAsync(ConfigStore.GetGitHubToken(), _settings.GitHubOwner, _settings.GitHubRepo, StudioGhPathBox.Text, StudioCodeBox.Text, "feat: push via Paries Windows Studio"); StudioCloudLog.Text = t; }
+    private async void StudioTriggerCi_Click(object sender, RoutedEventArgs e) { var (_, t) = await CloudDevService.TriggerWorkflowAsync(ConfigStore.GetGitHubToken(), _settings.GitHubOwner, _settings.GitHubRepo); StudioCloudLog.Text = t; }
+    private async void StudioListWorkers_Click(object sender, RoutedEventArgs e) { var (_, t) = await CloudDevService.ListCloudflareWorkersAsync(ConfigStore.GetCloudflareToken(), _settings.CloudflareAccountId); StudioCloudLog.Text = t; }
+
+    private async void RefreshFleet_Click(object sender, RoutedEventArgs e)
+    {
+        if (FleetStatusText == null) return;
+        FleetStatusText.Text = "در حال دریافت ناوگان...";
+        var (ok, msg, list) = await CloudDevService.FetchFleetAsync(_settings);
+        FleetStatusText.Text = msg;
+        FleetPanel.Children.Clear();
+        if (ok)
+        {
+            foreach (var d in list)
+                FleetPanel.Children.Add(new TextBlock { Text = $"● {d.Name} [{d.Edition}] · {d.Platform} v{d.Version} · {d.Status} ({d.CfColo})", FontSize = 9.8, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 1) });
+        }
+        if (IsOwnerEdition)
+        {
+            OwnerLicensePanel.Children.Clear();
+            var (_, _, lics) = await PariesLicenseClient.FetchLicensesAsync(_settings);
+            foreach (var r in lics)
+            {
+                var sp = new StackPanel { Margin = new Thickness(0, 3, 0, 3) };
+                sp.Children.Add(new TextBlock { Text = $"{(r.Locked ? "🔒" : r.Approved ? "✅" : "⏳")} {r.Name} ({r.DeviceId}) · {PariesLicenseClient.FormatRemaining(r.RemainingMs)}", FontSize = 9.5, FontWeight = FontWeights.Bold });
+                var btns = new System.Windows.Controls.Primitives.UniformGrid { Columns = 3 };
+                foreach (var (act, lbl) in new[] { ("approve", "تأیید"), ("revoke", "قفل"), ("extend24h", "+۲۴س") })
+                {
+                    var btn = new WpfButton { Style = (Style)System.Windows.Application.Current.Resources["PillBtn"], Content = lbl, FontSize = 9, Padding = new Thickness(4, 2, 4, 2), Margin = new Thickness(1) };
+                    string did = r.DeviceId, a = act;
+                    btn.Click += async (_, _) => { var (_, m) = await PariesLicenseClient.SetLicenseAsync(_settings, did, a); FleetStatusText.Text = m; RefreshFleet_Click(this, new RoutedEventArgs()); };
+                    btns.Children.Add(btn);
+                }
+                sp.Children.Add(btns);
+                OwnerLicensePanel.Children.Add(sp);
+            }
+            OwnerInboxPanel.Children.Clear();
+            var (_, msgs) = await PariesLicenseClient.FetchInboxAsync(_settings);
+            foreach (var m in msgs)
+                OwnerInboxPanel.Children.Add(new TextBlock { Text = $"📬 {m.Name} ({m.Contact}): {m.Message}", FontSize = 9.5, Foreground = new SolidColorBrush(MediaColor.FromRgb(0xFF, 0xD1, 0x66)), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 2) });
+        }
+    }
+    private async void LockAllExisting_Click(object sender, RoutedEventArgs e)
+    {
+        var (_, m) = await PariesLicenseClient.LockAllExistingAsync(_settings);
+        FleetStatusText.Text = m;
+        RefreshFleet_Click(this, new RoutedEventArgs());
     }
 
     private void RefreshSyncStatus()

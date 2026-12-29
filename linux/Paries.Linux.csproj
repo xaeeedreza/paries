@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>paries-linux</AssemblyName>
     <RootNamespace>Paries.Linux</RootNamespace>
-    <Version>4.2.0</Version>
+    <Version>5.1.1</Version>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
   </PropertyGroup>
 

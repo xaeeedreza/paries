@@ -90,6 +90,51 @@ public static class MediaAiService
         return new MediaResult(true, txt, $"ChatGPT · {model}");
     }
 
+    public static async Task<MediaResult> AskClaudeAsync(AppSettings? settings, string prompt, string? imgB64 = null, string? imgMime = null, string? fileText = null, string model = "claude-sonnet-4-5", CancellationToken ct = default)
+    {
+        bool useRelay = settings != null && settings.UseRelay && !string.IsNullOrWhiteSpace(settings.RelayUrl);
+        var key = ConfigStore.GetClaudeKey();
+        if (!useRelay && string.IsNullOrWhiteSpace(key))
+            return new MediaResult(false, "", "Claude", Error: "کلید Claude (sk-ant-...) یا Cloudflare Relay وارد نشده است.");
+
+        var content = new JsonArray();
+        var skills = SkillsPluginsStore.BuildActiveSkillsPrompt();
+        var fullPrompt = string.IsNullOrEmpty(fileText)
+            ? prompt
+            : $"Attached file:\n```\n{(fileText.Length > 30000 ? fileText[..30000] : fileText)}\n```\n\n{prompt}";
+        if (!string.IsNullOrEmpty(imgB64) && !string.IsNullOrEmpty(imgMime) && imgMime.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+        {
+            content.Add(new JsonObject
+            {
+                ["type"] = "image",
+                ["source"] = new JsonObject { ["type"] = "base64", ["media_type"] = imgMime, ["data"] = imgB64 }
+            });
+        }
+        content.Add(new JsonObject { ["type"] = "text", ["text"] = (string.IsNullOrWhiteSpace(fullPrompt) ? "این محتوا را دقیق فارسی توضیح بده." : fullPrompt) + skills });
+
+        var payload = new JsonObject
+        {
+            ["model"] = string.IsNullOrWhiteSpace(model) ? "claude-sonnet-4-5" : model,
+            ["max_tokens"] = 4096,
+            ["messages"] = new JsonArray { new JsonObject { ["role"] = "user", ["content"] = content } }
+        };
+        var url = useRelay ? $"{settings!.RelayUrl.Trim().TrimEnd('/')}/claude/v1/messages" : "https://api.anthropic.com/v1/messages";
+        using var req = new HttpRequestMessage(HttpMethod.Post, url)
+        {
+            Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json")
+        };
+        req.Headers.Add("anthropic-version", "2023-06-01");
+        if (useRelay) req.Headers.Add("X-Paries-Token", ConfigStore.GetRelayToken());
+        if (!string.IsNullOrWhiteSpace(key)) req.Headers.Add("x-api-key", key);
+        using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
+        var raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode)
+            return new MediaResult(false, "", "Claude", Error: $"Claude HTTP {(int)resp.StatusCode}: {(raw.Length > 240 ? raw[..240] : raw)}");
+        var arr = JsonNode.Parse(raw)?["content"]?.AsArray();
+        var txt = arr == null ? "" : string.Join("\n", arr.Where(x => x?["type"]?.GetValue<string>() == "text").Select(x => x?["text"]?.GetValue<string>()));
+        return new MediaResult(true, txt, $"Claude · {model}");
+    }
+
     public static async Task<MediaResult> AnalyzeMediaAsync(string prompt, string? filePath, string provider = "auto", CancellationToken ct = default)
     {
         byte[]? bytes = null;
@@ -105,6 +150,9 @@ public static class MediaAiService
 
         var gemKey = ConfigStore.GetApiKey();
         var oaiKey = ConfigStore.GetOpenAiKey();
+        var claudeKey = ConfigStore.GetClaudeKey();
+        if (provider == "claude" && claudeKey.Length > 0)
+            return await AskClaudeAsync(null, prompt, bytes != null ? Convert.ToBase64String(bytes) : null, mime, fileText, "claude-sonnet-4-5", ct).ConfigureAwait(false);
         bool wantsOpenAi = (provider == "openai" && oaiKey.Length > 0) || (provider == "auto" && gemKey.Length == 0 && oaiKey.Length > 0);
         if (wantsOpenAi && (mime == null || mime.StartsWith("image/") || fileText != null))
             return await AskOpenAiAsync(prompt, bytes != null ? Convert.ToBase64String(bytes) : null, mime, fileText, "gpt-4o-mini", ct).ConfigureAwait(false);

@@ -9,9 +9,13 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>GeminiLive.App</RootNamespace>
     <AssemblyName>Paries</AssemblyName>
-    <Product>Paries — پریس</Product>
-    <Title>Paries · دستیار صوتی لایو</Title>
-    <Version>4.2.0</Version>
+    <PariesEdition Condition="'$(PariesEdition)' == ''">user</PariesEdition>
+    <DefineConstants Condition="'$(PariesEdition)' == 'owner'">$(DefineConstants);OWNER_EDITION</DefineConstants>
+    <Product Condition="'$(PariesEdition)' == 'owner'">Paries Owner — پریس مالک</Product>
+    <Product Condition="'$(PariesEdition)' != 'owner'">Paries — پریس</Product>
+    <Title Condition="'$(PariesEdition)' == 'owner'">Paries Owner · دستیار و استودیو مالک</Title>
+    <Title Condition="'$(PariesEdition)' != 'owner'">Paries · دستیار صوتی لایو</Title>
+    <Version>5.1.1</Version>
     <ApplicationIcon>Assets\paries.ico</ApplicationIcon>
     <NoWarn>$(NoWarn);CA1416;CS8618</NoWarn>
   </PropertyGroup>

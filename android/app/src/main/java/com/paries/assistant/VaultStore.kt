@@ -42,8 +42,17 @@ class VaultStore(context: Context) {
         get() = prefs.getString("openai_api_key", "") ?: ""
         set(v) { prefs.edit().putString("openai_api_key", v.trim()).apply() }
 
+    /** Anthropic Claude API key (encrypted in Android Keystore) — usable across Chat, Code Studio & Tools. */
+    var claudeApiKey: String
+        get() = prefs.getString("claude_api_key", "") ?: ""
+        set(v) { prefs.edit().putString("claude_api_key", v.trim()).apply() }
+
+    var claudeModel: String
+        get() = prefs.getString("claude_model", "claude-sonnet-4-5") ?: "claude-sonnet-4-5"
+        set(v) { prefs.edit().putString("claude_model", v.trim().ifBlank { "claude-sonnet-4-5" }).apply() }
+
     var aiProvider: String
-        get() = prefs.getString("ai_provider", "auto") ?: "auto" // auto | gemini | openai
+        get() = prefs.getString("ai_provider", "auto") ?: "auto" // auto | gemini | openai | claude
         set(v) { prefs.edit().putString("ai_provider", v).apply() }
 
     var voiceEngine: String
@@ -77,6 +86,42 @@ class VaultStore(context: Context) {
     var speakerMuted: Boolean
         get() = prefs.getBoolean("speaker_muted", false)
         set(v) { prefs.edit().putBoolean("speaker_muted", v).apply() }
+
+    /** Route call output to main loudspeaker instead of earpiece (fixes quiet volume in MODE_IN_COMMUNICATION). */
+    var loudspeakerOn: Boolean
+        get() = prefs.getBoolean("loudspeaker_on", true)
+        set(v) { prefs.edit().putBoolean("loudspeaker_on", v).apply() }
+
+    /** Soft-limited playback loudness boost (1.0x .. 2.2x). */
+    var volumeGain: Float
+        get() = prefs.getFloat("volume_gain", 1.35f).coerceIn(1.0f, 2.2f)
+        set(v) { prefs.edit().putFloat("volume_gain", v.coerceIn(1.0f, 2.2f)).apply() }
+
+    /** Local cached trial anchor for offline tamper-resistance (server UTC remains authoritative). */
+    var trialFirstSeenLocalMs: Long
+        get() = prefs.getLong("trial_first_seen_ms", 0L)
+        set(v) { prefs.edit().putLong("trial_first_seen_ms", v).apply() }
+
+    var trialApprovedCached: Boolean
+        get() = prefs.getBoolean("trial_approved_cached", false)
+        set(v) { prefs.edit().putBoolean("trial_approved_cached", v).apply() }
+
+    var trialRevokedCached: Boolean
+        get() = prefs.getBoolean("trial_revoked_cached", false)
+        set(v) { prefs.edit().putBoolean("trial_revoked_cached", v).apply() }
+
+    var lastServerCheckMs: Long
+        get() = prefs.getLong("last_srv_check_ms", 0L)
+        set(v) { prefs.edit().putLong("last_srv_check_ms", v).apply() }
+
+    /** Custom Skills & Plugins JSON persisted safely. */
+    var skillsJson: String
+        get() = prefs.getString("skills_json", "") ?: ""
+        set(v) { prefs.edit().putString("skills_json", v).apply() }
+
+    var pluginsJson: String
+        get() = prefs.getString("plugins_json", "") ?: ""
+        set(v) { prefs.edit().putString("plugins_json", v).apply() }
 
     var keepAliveBackground: Boolean
         get() = prefs.getBoolean("keep_alive_bg", true)

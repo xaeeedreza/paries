@@ -61,9 +61,41 @@ public sealed class LinuxAiBridge
         catch (Exception ex) { return (false, ex.Message); }
     }
 
+    public async Task<(bool Ok, string Msg)> TestClaudeAsync(LinuxVault v)
+    {
+        var useRelay = v.UseRelay && !string.IsNullOrWhiteSpace(v.RelayUrl);
+        if (!useRelay && string.IsNullOrWhiteSpace(v.ClaudeKey)) return (false, "کلید Claude وارد نشده (اختیاری).");
+        var url = useRelay ? $"{v.RelayUrl.TrimEnd('/')}/claude/v1/messages" : "https://api.anthropic.com/v1/messages";
+        var body = new JsonObject { ["model"] = "claude-sonnet-4-5", ["max_tokens"] = 16, ["messages"] = new JsonArray { new JsonObject { ["role"] = "user", ["content"] = "OK" } } };
+        using var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json") };
+        req.Headers.Add("anthropic-version", "2023-06-01");
+        if (useRelay) req.Headers.Add("X-Paries-Token", v.RelayToken);
+        if (!string.IsNullOrWhiteSpace(v.ClaudeKey)) req.Headers.Add("x-api-key", v.ClaudeKey);
+        try
+        {
+            using var resp = await Http.SendAsync(req);
+            return resp.IsSuccessStatusCode ? (true, "Claude متصل ✓") : (false, $"Claude HTTP {(int)resp.StatusCode}");
+        }
+        catch (Exception ex) { return (false, ex.Message); }
+    }
+
     public async Task<(bool Ok, string Text)> ChatOrAnalyzeAsync(LinuxVault v, string prompt, string? filePath)
     {
         var useRelay = v.UseRelay && !string.IsNullOrWhiteSpace(v.RelayUrl);
+        if (v.AiProvider == "claude" && (!string.IsNullOrWhiteSpace(v.ClaudeKey) || useRelay))
+        {
+            var cUrl = useRelay ? $"{v.RelayUrl.TrimEnd('/')}/claude/v1/messages" : "https://api.anthropic.com/v1/messages";
+            var cBody = new JsonObject { ["model"] = "claude-sonnet-4-5", ["max_tokens"] = 4096, ["messages"] = new JsonArray { new JsonObject { ["role"] = "user", ["content"] = prompt } } };
+            using var creq = new HttpRequestMessage(HttpMethod.Post, cUrl) { Content = new StringContent(cBody.ToJsonString(), Encoding.UTF8, "application/json") };
+            creq.Headers.Add("anthropic-version", "2023-06-01");
+            if (useRelay) creq.Headers.Add("X-Paries-Token", v.RelayToken);
+            if (!string.IsNullOrWhiteSpace(v.ClaudeKey)) creq.Headers.Add("x-api-key", v.ClaudeKey);
+            using var cresp = await Http.SendAsync(creq);
+            var craw = await cresp.Content.ReadAsStringAsync();
+            if (!cresp.IsSuccessStatusCode) return (false, $"Claude HTTP {(int)cresp.StatusCode}: {craw[..Math.Min(180, craw.Length)]}");
+            var ctxt = JsonNode.Parse(craw)?["content"]?[0]?["text"]?.GetValue<string>() ?? "";
+            return (true, $"[Claude]\n{ctxt}");
+        }
         bool useOai = (v.AiProvider == "openai" && (!string.IsNullOrWhiteSpace(v.OpenAiKey) || useRelay)) ||
             (v.AiProvider == "auto" && string.IsNullOrWhiteSpace(v.GeminiKey) && !string.IsNullOrWhiteSpace(v.OpenAiKey));
 

@@ -14,6 +14,7 @@ public sealed record ConfirmRequest(string Id, string Title, string Detail, Task
 public sealed class AgentEngine : IAsyncDisposable
 {
     public AppSettings Settings { get; }
+    public bool IsOwner { get; set; }
     public StateStore Store { get; } = new();
     public StopGate Stop { get; } = new();
     public Vision Vision { get; }
@@ -136,7 +137,11 @@ public sealed class AgentEngine : IAsyncDisposable
             : "You are Paries (پریس), a top-tier ACTION-ONLY autonomous Windows robot copilot with a youthful boy persona. EXECUTE completely and silently, verifying each stage. " +
               "Produce ZERO spoken words for normal successful actions unless asked or reporting a real error. NEVER repeat yourself!";
 
-        return basePrompt +
+        var editionHeader = IsOwner
+            ? "[EDITION: OWNER — Private build for Saeed Jalalian (سعید جلالیان). Carry a subtle, natural warmth, trust, loyalty, and attentiveness — like a devoted young companion named Paries who listens closely, without forced labels like 'dad' unless he initiates them, and with ZERO loss in technical rigor or speed. Full Studio, Claude/Gemini/OpenAI, GitHub, Cloudflare, Skills/Plugins, License Manager & Purchase Inbox unlocked.]\n\n"
+            : "[EDITION: PUBLIC USER — Standard 14h server-verified trial build.]\n\n";
+        return editionHeader + basePrompt +
+            SkillsPluginsStore.BuildActiveSkillsPrompt() +
             "\n\n" + SystemProfile.BuildCompactSummary(_live?.ConnectLatency.TotalMilliseconds ?? 0) +
             "\n\nCore Autonomous Robot Architecture (48 tools — execute end-to-end until DONE unless interrupted):\n" +
             "- COMPLETION RULE: NEVER stop after 2 clicks or 1 snippet! Verify each step's result (screen_changed, stdout, exit_code, or inspect_screen) and finish the entire task cleanly.\n" +

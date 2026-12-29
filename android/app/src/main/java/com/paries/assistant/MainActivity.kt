@@ -236,6 +236,16 @@ private fun PariesScreen(
     var oaiSavedMsg by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var oaiTestMsg by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var testingOai by remember { mutableStateOf(false) }
+    var claudeDraft by remember { mutableStateOf(vault.claudeApiKey) }
+    var claudeModel by remember { mutableStateOf(vault.claudeModel) }
+    var showClaudeKey by remember { mutableStateOf(false) }
+    var claudeSavedMsg by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var claudeTestMsg by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var testingClaude by remember { mutableStateOf(false) }
+    var loudspeakerOn by remember { mutableStateOf(vault.loudspeakerOn) }
+    var volumeGain by remember { mutableStateOf(vault.volumeGain) }
+    var licenseState by remember { mutableStateOf(LicenseState(locked = false, reason = if (BuildConfig.IS_OWNER) "owner" else "checking")) }
+    var showBuyDialog by remember { mutableStateOf(false) }
     var aiProvider by remember { mutableStateOf(vault.aiProvider) }
     var voiceEngine by remember { mutableStateOf(vault.voiceEngine) }
     var useRelay by remember { mutableStateOf(vault.useRelay) }
@@ -243,6 +253,12 @@ private fun PariesScreen(
     var relayToken by remember { mutableStateOf(vault.relayToken) }
     var relayMsg by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var testingRelay by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        if (!BuildConfig.IS_OWNER) {
+            LicenseManager.checkAsync(ctx, vault) { st -> licenseState = st }
+        }
+    }
 
     val filePicker = androidx.activity.compose.rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -306,6 +322,91 @@ private fun PariesScreen(
             dismissButton = {
                 TextButton(onClick = { guide = null }) { Text("انصراف", color = Color(0xFFD8EEFF)) }
             }
+        )
+    }
+
+    // ---------- 14-Hour Trial Lock Screen (USER Edition ONLY — Owner is NEVER locked!) ----------
+    if (!BuildConfig.IS_OWNER && licenseState.locked) {
+        var buyerName by remember { mutableStateOf("") }
+        var buyerContact by remember { mutableStateOf("") }
+        var buyerMsg by remember { mutableStateOf("سلام، لطفاً لایسنس دستگاه من را فعال کنید.") }
+        var sendStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+        var sending by remember { mutableStateOf(false) }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(listOf(Color(0xFF0A1935), Color(0xFF040A16))))
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(20.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Color(0xEE0B274D))
+                    .border(1.4.dp, Color(0xAAFF4D7E), RoundedCornerShape(24.dp))
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("🔒 پایان دوره استفاده آزمایشی ۱۴ ساعته", color = Color(0xFFFFB4C4), fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                Text(
+                    when (licenseState.reason) {
+                        "revoked" -> "دسترسی این دستگاه توسط مالک لغو شده است."
+                        "policy_cutoff" -> "نسخه آزمایشی دستگاه‌های قبلی پایان یافته است."
+                        else -> "مهلت ۱۴ ساعته نسخه کاربری برای این دستگاه به پایان رسیده است."
+                    },
+                    color = Color(0xFFE0F2FE), fontSize = 12.sp, lineHeight = 18.sp
+                )
+                Text("شناسه دستگاه: ${licenseState.deviceId}", color = Color(0xFF93E5FF), fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
+                OutlinedTextField(value = buyerName, onValueChange = { buyerName = it }, singleLine = true, placeholder = { Text("نام شما", fontSize = 11.sp) }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = buyerContact, onValueChange = { buyerContact = it }, singleLine = true, placeholder = { Text("آیدی تلگرام یا شماره تماس", fontSize = 11.sp) }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = buyerMsg, onValueChange = { buyerMsg = it }, minLines = 2, maxLines = 4, placeholder = { Text("پیام برای مالک...", fontSize = 11.sp) }, modifier = Modifier.fillMaxWidth())
+                Button(
+                    enabled = !sending && buyerMsg.trim().length >= 3,
+                    onClick = {
+                        sending = true; sendStatus = null
+                        LicenseManager.sendSupportMessage(ctx, vault, buyerName, buyerContact, buyerMsg) { ok, msg ->
+                            sending = false; sendStatus = ok to msg
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5FF), contentColor = Color(0xFF041019)),
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(if (sending) "در حال ارسال..." else "📨 ارسال پیام به مالک برای خرید / تمدید", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                GlassChip("🔄 بررسی مجدد وضعیت لایسنس", Modifier.fillMaxWidth()) {
+                    LicenseManager.checkAsync(ctx, vault) { st -> licenseState = st }
+                }
+                sendStatus?.let { (ok, m) -> StatusPill(ok, m) }
+            }
+        }
+        return
+    }
+
+    if (showBuyDialog && !BuildConfig.IS_OWNER) {
+        var bName by remember { mutableStateOf("") }
+        var bContact by remember { mutableStateOf("") }
+        var bMsg by remember { mutableStateOf("درخواست خرید/تمدید اشتراک Paries") }
+        var bStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+        AlertDialog(
+            onDismissRequest = { showBuyDialog = false },
+            containerColor = Color(0xFF0A346B),
+            title = { Text("📨 پیام مستقیم به مالک (خرید / تمدید)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("باقی‌مانده: ${LicenseManager.formatRemaining(licenseState.remainingMs)}", color = Color(0xFFFFD166), fontSize = 11.sp)
+                    OutlinedTextField(value = bName, onValueChange = { bName = it }, singleLine = true, placeholder = { Text("نام شما", fontSize = 11.sp) }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = bContact, onValueChange = { bContact = it }, singleLine = true, placeholder = { Text("تلگرام / شماره تماس", fontSize = 11.sp) }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = bMsg, onValueChange = { bMsg = it }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                    bStatus?.let { (ok, m) -> StatusPill(ok, m) }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    LicenseManager.sendSupportMessage(ctx, vault, bName, bContact, bMsg) { ok, m -> bStatus = ok to m }
+                }) { Text("ارسال پیام") }
+            },
+            dismissButton = { TextButton(onClick = { showBuyDialog = false }) { Text("بستن", color = Color(0xFFD8EEFF)) } }
         )
     }
 
@@ -405,6 +506,22 @@ private fun PariesScreen(
                     }
                 }
 
+                if (!BuildConfig.IS_OWNER && licenseState.reason != "approved") {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0x440D4A82))
+                            .border(1.dp, Color(0x66FFD166), RoundedCornerShape(12.dp))
+                            .clickable { showBuyDialog = true }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("⏳ آزمایشی: ${LicenseManager.formatRemaining(licenseState.remainingMs)}", color = Color(0xFFFFE599), fontSize = 10.5.sp, modifier = Modifier.weight(1f))
+                        Text("خرید / پیام به مالک", color = Color(0xFF00E5FF), fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
                 // Clear live error banner (never leave user guessing why it won't connect!)
                 if (lastError.isNotBlank()) {
                     Spacer(Modifier.height(8.dp))
@@ -629,7 +746,7 @@ private fun PariesScreen(
                         enabled = !aiBusy,
                         onClick = {
                             val txt = cmd.trim()
-                            if (attachBytes != null || aiProvider == "openai") {
+                            if (attachBytes != null || aiProvider == "openai" || aiProvider == "claude") {
                                 val b = attachBytes; val m = attachMime; val n = attachName
                                 attachBytes = null; attachMime = null; attachName = null; cmd = ""
                                 PariesRuntimeState.pushTranscript("user", if (n != null) "📎 $n\n$txt" else txt)
@@ -741,8 +858,8 @@ private fun PariesScreen(
                     GlassCard("🤖 کلید OpenAI / ChatGPT (اختیاری + انتخاب موتور)") {
                         Text("هم Gemini و هم ChatGPT را همزمان می‌توانید ذخیره کنید (ذخیره‌سازی رمزنگاری‌شده در Keystore).", color = Color(0xFFC7E6FF), fontSize = 11.sp)
                         Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                            listOf("auto" to "خودکار", "gemini" to "Gemini", "openai" to "ChatGPT").forEach { (id, lbl) ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf("auto" to "خودکار", "gemini" to "Gemini", "claude" to "Claude", "openai" to "ChatGPT").forEach { (id, lbl) ->
                                 GlassChip(lbl, Modifier.weight(1f), active = aiProvider == id) {
                                     aiProvider = id; vault.aiProvider = id
                                 }
@@ -795,6 +912,67 @@ private fun PariesScreen(
                         }
                         oaiSavedMsg?.let { (ok, msg) -> Spacer(Modifier.height(6.dp)); StatusPill(ok, msg) }
                         oaiTestMsg?.let { (ok, msg) -> Spacer(Modifier.height(6.dp)); StatusPill(ok, msg) }
+                    }
+
+                    GlassCard("🧠 کلید Claude / Anthropic API (قابل استفاده در همه بخش‌ها)") {
+                        Text("فرمت: sk-ant-... — فعال در چت چندوجهی، استودیو کد، مهارت‌ها (Skills) و ابزارهای صوتی ask_claude.", color = Color(0xFFC7E6FF), fontSize = 11.sp, lineHeight = 16.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf("claude-sonnet-4-5" to "Sonnet 4.5", "claude-opus-4-5" to "Opus 4.5", "claude-haiku-4-5" to "Haiku 4.5").forEach { (id, lbl) ->
+                                GlassChip(lbl, Modifier.weight(1f), active = claudeModel == id) {
+                                    claudeModel = id; vault.claudeModel = id
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            OutlinedTextField(
+                                value = claudeDraft,
+                                onValueChange = { claudeDraft = it; claudeSavedMsg = null },
+                                visualTransformation = if (showClaudeKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                singleLine = true,
+                                placeholder = { Text("sk-ant-...", color = Color(0x88CCE6FF)) },
+                                trailingIcon = {
+                                    Text(
+                                        if (showClaudeKey) "مخفی" else "نمایش",
+                                        color = Color(0xFF00E5FF),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.clickable { showClaudeKey = !showClaudeKey }.padding(horizontal = 8.dp)
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                onClick = {
+                                    val clean = claudeDraft.trim()
+                                    if (clean.length < 15 || clean.any { it.isWhitespace() }) {
+                                        claudeSavedMsg = false to "✗ فرمت کلید Claude نامعتبر است (با sk-ant- شروع می‌شود)."
+                                    } else {
+                                        vault.claudeApiKey = clean; claudeDraft = clean
+                                        claudeSavedMsg = true to "✓ کلید Claude امن در Keystore ذخیره شد!"
+                                        testingClaude = true; claudeTestMsg = null
+                                        MediaAiClient.testClaudeKey(vault, clean, claudeModel) { ok, msg -> testingClaude = false; claudeTestMsg = ok to msg }
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF22E58B), contentColor = Color(0xFF041019)),
+                                modifier = Modifier.weight(1f)
+                            ) { Text("✓ ذخیره Claude", fontWeight = FontWeight.Bold, fontSize = 11.5.sp) }
+                            Button(
+                                enabled = !testingClaude,
+                                onClick = {
+                                    testingClaude = true; claudeTestMsg = null
+                                    MediaAiClient.testClaudeKey(vault, claudeDraft.trim().ifBlank { vault.claudeApiKey }, claudeModel) { ok, msg -> testingClaude = false; claudeTestMsg = ok to msg }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5FF), contentColor = Color(0xFF041019)),
+                                modifier = Modifier.weight(1f)
+                            ) { Text(if (testingClaude) "تست..." else "🔍 تست Claude", fontWeight = FontWeight.Bold, fontSize = 11.5.sp) }
+                        }
+                        claudeSavedMsg?.let { (ok, msg) -> Spacer(Modifier.height(6.dp)); StatusPill(ok, msg) }
+                        claudeTestMsg?.let { (ok, msg) -> Spacer(Modifier.height(6.dp)); StatusPill(ok, msg) }
                     }
 
                     GlassCard("🌐 موتور تماس صوتی (دوکاناله واقعی)") {
@@ -861,14 +1039,25 @@ private fun PariesScreen(
                         relayMsg?.let { (ok, msg) -> Spacer(Modifier.height(6.dp)); StatusPill(ok, msg) }
                     }
 
-                    GlassCard("🔇 حذف کامل اکو (Anti-Echo DSP)") {
+                    GlassCard("🔊 بلندی صدا، اسپیکر و حذف اکو (Anti-Echo DSP v5.1.1)") {
                         var strictAec by remember { mutableStateOf(vault.strictEchoCancel) }
+                        SwitchRow("پخش از اسپیکر اصلی (Loudspeaker — رفع مشکل صدای ضعیف!)", loudspeakerOn) {
+                            loudspeakerOn = it
+                            vault.loudspeakerOn = it
+                            onRefreshOverlay()
+                        }
+                        Text("تقویت هوشمند حجم صدا: ${(volumeGain * 100).toInt()}%", color = Color(0xFFD8EEFF), fontSize = 11.5.sp)
+                        Slider(
+                            value = volumeGain,
+                            onValueChange = { volumeGain = it; vault.volumeGain = it; onRefreshOverlay() },
+                            valueRange = 1.0f..2.2f
+                        )
                         SwitchRow("قفل سخت‌گیرانه ضد بازگشت صدا (حتی کنار اسپیکر!)", strictAec) {
                             strictAec = it
                             vault.strictEchoCancel = it
                             onReconnect()
                         }
-                        Text("از MODE_IN_COMMUNICATION، بافر دقیق خروجی AudioTrack، دم ۶۵۰ میلی‌ثانیه‌ای و فیلتر معنایی جلوگیری از تبدیل صدای خود هوش مصنوعی به پرامپت استفاده می‌کند.", color = Color(0xFFBBDDF7), fontSize = 10.5.sp, lineHeight = 15.sp)
+                        Text("اصلاح v5.1.1: در حالت MODE_IN_COMMUNICATION خروجی دیگر به گوشی‌کوچک (Earpiece) نمی‌رود و مستقیم روی اسپیکر اصلی یا هندزفری متصل پخش می‌شود.", color = Color(0xFFBBDDF7), fontSize = 10.5.sp, lineHeight = 15.sp)
                     }
 
                     GlassCard("🐙 توکن‌های توسعه‌دهنده (GitHub & Cloudflare — Keystore)") {

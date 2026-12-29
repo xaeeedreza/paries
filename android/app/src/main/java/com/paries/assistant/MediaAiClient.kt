@@ -112,6 +112,55 @@ object MediaAiClient {
         }
     }
 
+    private fun claudeEndpoint(vault: VaultStore, path: String): Pair<String, Map<String, String>> {
+        val relay = vault.relayUrl.trim().trimEnd('/')
+        val hdrs = mutableMapOf("anthropic-version" to "2023-06-01")
+        return if (vault.useRelay && relay.isNotEmpty()) {
+            hdrs["X-Paries-Token"] = vault.relayToken.trim()
+            if (vault.claudeApiKey.isNotBlank()) hdrs["x-api-key"] = vault.claudeApiKey.trim()
+            "$relay/claude$path" to hdrs
+        } else {
+            hdrs["x-api-key"] = vault.claudeApiKey.trim()
+            "https://api.anthropic.com$path" to hdrs
+        }
+    }
+
+    fun testClaudeKey(vault: VaultStore, rawKey: String, model: String = "claude-sonnet-4-5", onDone: (Boolean, String) -> Unit) {
+        val key = rawKey.trim()
+        val relayReady = vault.useRelay && vault.relayUrl.isNotBlank()
+        if (!relayReady && (key.length < 15 || key.any { it.isWhitespace() })) {
+            onDone(false, "فرمت کلید Claude نامعتبر است (با sk-ant- شروع می‌شود).")
+            return
+        }
+        Thread {
+            val t0 = System.currentTimeMillis()
+            try {
+                val tmp = JSONObject()
+                    .put("model", model.ifBlank { "claude-sonnet-4-5" })
+                    .put("max_tokens", 16)
+                    .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "OK")))
+                val relay = vault.relayUrl.trim().trimEnd('/')
+                val url = if (relayReady) "$relay/claude/v1/messages" else "https://api.anthropic.com/v1/messages"
+                val rb = Request.Builder().url(url).addHeader("anthropic-version", "2023-06-01")
+                if (relayReady) rb.addHeader("X-Paries-Token", vault.relayToken.trim())
+                if (key.isNotBlank()) rb.addHeader("x-api-key", key)
+                http.newCall(rb.post(tmp.toString().toRequestBody(jsonType)).build()).execute().use { resp ->
+                    val ms = System.currentTimeMillis() - t0
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        PariesRuntimeState.pushDiag("CLAUDE TEST FAIL HTTP ${resp.code}: ${body.take(160)}")
+                        onDone(false, "Claude HTTP ${resp.code} (${ms}ms): ${body.take(130)}")
+                        return@Thread
+                    }
+                    PariesRuntimeState.pushDiag("CLAUDE TEST OK HTTP 200 (${ms}ms) model=$model")
+                    onDone(true, "✓ Claude متصل شد (${ms}ms) · $model")
+                }
+            } catch (t: Throwable) {
+                onDone(false, "خطای شبکه Claude: ${t.message}")
+            }
+        }.start()
+    }
+
     fun testOpenAiKey(rawKey: String, onDone: (Boolean, String) -> Unit) {
         val key = rawKey.trim()
         if (key.length < 15 || key.any { it.isWhitespace() }) {
@@ -151,27 +200,84 @@ object MediaAiClient {
         attachmentBytes: ByteArray?,
         attachmentMime: String?,
         attachmentName: String?,
+        forceProvider: String? = null,
         onDone: (MediaAiResult) -> Unit
     ) {
         Thread {
-            val provider = vault.aiProvider
+            val provider = forceProvider ?: vault.aiProvider
             val hasGem = vault.apiKey.isNotBlank() || (vault.useRelay && vault.relayUrl.isNotBlank())
             val hasOai = vault.openAiKey.isNotBlank() || (vault.useRelay && vault.relayUrl.isNotBlank())
+            val hasClaude = vault.claudeApiKey.isNotBlank() || (vault.useRelay && vault.relayUrl.isNotBlank())
+            val skillHint = SkillsPluginsStore.buildActiveSkillsPrompt(vault)
+            val fullPrompt = if (skillHint.isNotBlank()) "$prompt\n$skillHint" else prompt
+
+            if (provider == "claude" && hasClaude) {
+                onDone(callClaude(vault, fullPrompt, attachmentBytes, attachmentMime, attachmentName))
+                return@Thread
+            }
             val useOpenAi = (provider == "openai" && hasOai) || (provider == "auto" && !hasGem && hasOai)
 
             if (useOpenAi) {
-                onDone(callOpenAi(vault, prompt, attachmentBytes, attachmentMime, attachmentName))
+                onDone(callOpenAi(vault, fullPrompt, attachmentBytes, attachmentMime, attachmentName))
             } else if (hasGem) {
-                val res = callGemini(vault, prompt, attachmentBytes, attachmentMime, attachmentName)
-                if (!res.ok && provider == "auto" && hasOai) {
-                    onDone(callOpenAi(vault, prompt, attachmentBytes, attachmentMime, attachmentName))
+                val res = callGemini(vault, fullPrompt, attachmentBytes, attachmentMime, attachmentName)
+                if (!res.ok && provider == "auto" && hasClaude && vault.claudeApiKey.isNotBlank()) {
+                    onDone(callClaude(vault, fullPrompt, attachmentBytes, attachmentMime, attachmentName))
+                } else if (!res.ok && provider == "auto" && hasOai) {
+                    onDone(callOpenAi(vault, fullPrompt, attachmentBytes, attachmentMime, attachmentName))
                 } else {
                     onDone(res)
                 }
+            } else if (hasClaude) {
+                onDone(callClaude(vault, fullPrompt, attachmentBytes, attachmentMime, attachmentName))
             } else {
                 onDone(MediaAiResult(false, "هیچ کلید API یا Cloudflare Relay تنظیم نشده است."))
             }
         }.start()
+    }
+
+    private fun callClaude(vault: VaultStore, prompt: String, bytes: ByteArray?, mime: String?, name: String?): MediaAiResult {
+        val content = JSONArray()
+        var effectivePrompt = prompt.ifBlank { "این محتوا را دقیق و به فارسی تحلیل کن." }
+        if (bytes != null && bytes.isNotEmpty() && !mime.isNullOrBlank()) {
+            if (mime.startsWith("image/") && bytes.size < 5 * 1024 * 1024) {
+                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                content.put(
+                    JSONObject().put("type", "image").put(
+                        "source",
+                        JSONObject().put("type", "base64").put("media_type", mime).put("data", b64)
+                    )
+                )
+            } else if (mime.startsWith("text/") || mime.contains("json") || (name != null && isCodeExt(name))) {
+                val textBody = String(bytes.take(30_000).toByteArray(), Charsets.UTF_8)
+                effectivePrompt = "Attached file (${name ?: "file"}):\n```\n$textBody\n```\n\n$effectivePrompt"
+            }
+        }
+        content.put(JSONObject().put("type", "text").put("text", effectivePrompt))
+        val model = vault.claudeModel.ifBlank { "claude-sonnet-4-5" }
+        val body = JSONObject()
+            .put("model", model)
+            .put("max_tokens", 4096)
+            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
+        return try {
+            val (url, hdrs) = claudeEndpoint(vault, "/v1/messages")
+            val rb = Request.Builder().url(url)
+            hdrs.forEach { (k, v) -> rb.addHeader(k, v) }
+            http.newCall(rb.post(body.toString().toRequestBody(jsonType)).build()).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return MediaAiResult(false, "Claude HTTP ${resp.code}: ${raw.take(200)}", provider = "Claude")
+                }
+                val arr = JSONObject(raw).optJSONArray("content") ?: JSONArray()
+                val txt = (0 until arr.length()).mapNotNull {
+                    val o = arr.getJSONObject(it)
+                    if (o.optString("type") == "text") o.optString("text") else null
+                }.joinToString("\n")
+                MediaAiResult(true, txt, provider = "Claude · $model")
+            }
+        } catch (t: Throwable) {
+            MediaAiResult(false, "خطای شبکه Claude: ${t.message}", provider = "Claude")
+        }
     }
 
     private fun callGemini(vault: VaultStore, prompt: String, bytes: ByteArray?, mime: String?, name: String?): MediaAiResult {

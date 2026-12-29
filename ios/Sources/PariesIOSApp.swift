@@ -284,6 +284,8 @@ struct PariesIOSView: View {
     @State private var draft = ""
     @State private var gemKey = KeychainVault.load()
     @State private var oaiKey = KeychainVault.loadOpenAI()
+    @State private var claudeKey = KeychainVault.loadClaude()
+    @State private var claudeMsg = ""
     @State private var relayToken = KeychainVault.loadRelayToken()
     @State private var relayMsg = ""
     @State private var gemMsg = ""
@@ -301,7 +303,7 @@ struct PariesIOSView: View {
             LinearGradient(colors: [Color(red: 0.04, green: 0.24, blue: 0.52), Color(red: 0.02, green: 0.13, blue: 0.30)], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
             VStack(spacing: 10) {
                 HStack {
-                    Text("پریس · iOS v4.3").font(.headline).foregroundStyle(.white)
+                    Text("پریس · iOS v5.1.1").font(.headline).foregroundStyle(.white)
                     Spacer()
                     Circle().fill(live.connState == "connected" ? Color.green : live.connState == "connecting" ? Color.orange : live.connState == "error" ? Color.red : Color.gray).frame(width: 8, height: 8)
                     Text(live.statusLabel).font(.caption).foregroundStyle(.cyan).lineLimit(1)
@@ -335,16 +337,27 @@ struct PariesIOSView: View {
                             }
                             if !oaiMsg.isEmpty { Text(oaiMsg).font(.caption).foregroundStyle(oaiMsg.hasPrefix("✓") ? .green : .red) }
                             Picker("موتور:", selection: $live.aiProvider) {
-                                Text("خودکار").tag("auto"); Text("Gemini").tag("gemini"); Text("ChatGPT").tag("openai")
+                                Text("خودکار").tag("auto"); Text("Gemini").tag("gemini"); Text("Claude").tag("claude"); Text("GPT").tag("openai")
                             }.pickerStyle(.segmented).onChange(of: live.aiProvider) { _, v in UserDefaults.standard.set(v, forKey: "paries_provider") }
+                            Text("کلید Claude / Anthropic (sk-ant-...)").font(.caption.bold()).foregroundStyle(.white)
+                            SecureField("Claude Key", text: $claudeKey).textFieldStyle(.roundedBorder)
+                            HStack {
+                                Button("✓ ذخیره Claude") {
+                                    KeychainVault.saveClaude(claudeKey)
+                                    Task { let (ok, m) = await IOSMediaAI.testClaudeKey(claudeKey); claudeMsg = "\(ok ? "✓" : "✗") \(m)" }
+                                }.buttonStyle(.bordered)
+                                Button("🔍 تست Claude") { Task { let (ok, m) = await IOSMediaAI.testClaudeKey(claudeKey); claudeMsg = "\(ok ? "✓" : "✗") \(m)" } }.buttonStyle(.bordered)
+                            }
+                            if !claudeMsg.isEmpty { Text(claudeMsg).font(.caption).foregroundStyle(claudeMsg.hasPrefix("✓") ? .green : .red) }
 
                             Toggle("فعال‌ماندن صدای پس‌زمینه", isOn: $live.keepAliveBackground).foregroundStyle(.white)
                             Toggle("Cloudflare Relay (بدون فیلترشکن)", isOn: $live.useRelay).foregroundStyle(.white)
-                                .onChange(of: live.useRelay) { _, v in UserDefaults.standard.set(v, forKey: "paries_use_relay") }
+                                .onChange(of: live.useRelay) { _, v in UserDefaults.standard.set(v, forKey: "paries_use_relay"); UserDefaults.standard.set(v, forKey: "use_relay") }
                             TextField("https://paries-relay.YOUR.workers.dev", text: $live.relayUrl).textFieldStyle(.roundedBorder)
                             SecureField("RELAY_TOKEN", text: $relayToken).textFieldStyle(.roundedBorder)
                             Button("ذخیره و تست Relay") {
                                 UserDefaults.standard.set(live.relayUrl, forKey: "paries_relay_url")
+                                UserDefaults.standard.set(live.relayUrl, forKey: "relay_url")
                                 KeychainVault.saveRelayToken(relayToken)
                                 Task {
                                     guard let u = URL(string: live.relayUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/ ")) + "/health") else { relayMsg = "✗ آدرس نامعتبر"; return }
@@ -414,9 +427,9 @@ struct PariesIOSView: View {
                         if let u = attachedURL {
                             attachedURL = nil; live.messages.append(("user", "📎 \(u.lastPathComponent)\n\(t)"))
                             Task { let (_, m) = await IOSMediaAI.analyze(prompt: t, fileURL: u, provider: live.aiProvider); live.messages.append(("model", m)) }
-                        } else if live.aiProvider == "openai" && !t.isEmpty {
+                        } else if (live.aiProvider == "openai" || live.aiProvider == "claude") && !t.isEmpty {
                             live.messages.append(("user", t))
-                            Task { let (_, m) = await IOSMediaAI.analyze(prompt: t, fileURL: nil, provider: "openai"); live.messages.append(("model", m)) }
+                            Task { let (_, m) = await IOSMediaAI.analyze(prompt: t, fileURL: nil, provider: live.aiProvider); live.messages.append(("model", m)) }
                         } else if !t.isEmpty { live.sendText(t) }
                     }.buttonStyle(.borderedProminent)
                 }

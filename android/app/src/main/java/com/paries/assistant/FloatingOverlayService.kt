@@ -214,6 +214,8 @@ class FloatingOverlayService : Service() {
             onLevel = { }
         )
         audio.speakerMuted = vault.speakerMuted
+        audio.loudspeakerOn = vault.loudspeakerOn
+        audio.volumeGain = vault.volumeGain
         audio.strictEchoCancel = vault.strictEchoCancel
 
         val statusCb: (String, String) -> Unit = { mode, label ->
@@ -392,6 +394,9 @@ class FloatingOverlayService : Service() {
                 }
             }
             ACTION_REFRESH_UI -> {
+                audio.loudspeakerOn = vault.loudspeakerOn
+                audio.volumeGain = vault.volumeGain
+                audio.applyOutputRoute()
                 orbRoot?.alpha = vault.orbOpacity
                 if (vault.floatingOrbEnabled && Settings.canDrawOverlays(this) && orbRoot == null) {
                     showFloatingOrb()
@@ -505,7 +510,7 @@ class FloatingOverlayService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.paries_avatar)
-            .setContentTitle("Paries${if (BuildConfig.IS_OWNER) " Owner" else ""} · پریس v5.1.0")
+            .setContentTitle("Paries${if (BuildConfig.IS_OWNER) " Owner" else ""} · پریس v5.1.1")
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(openIntent)
@@ -1067,10 +1072,33 @@ class FloatingOverlayService : Service() {
                 val hasOai = vault.openAiKey.isNotBlank() || (vault.useRelay && vault.relayUrl.isNotBlank())
                 if (!hasOai) JSONObject().put("ok", false).put("error", "کلید OpenAI یا Cloudflare Relay در تنظیمات ذخیره نشده است.")
                 else {
-                    MediaAiClient.analyzeOrChat(vault.apply {}, p, null, null, null) { r ->
+                    MediaAiClient.analyzeOrChat(vault, p, null, null, null, forceProvider = "openai") { r ->
                         mainHandler.post { PariesRuntimeState.pushTranscript("model", "🤖 [${r.provider}]\n${r.text}") }
                     }
                     JSONObject().put("ok", true).put("status", "querying_openai")
+                }
+            }
+            "ask_claude" -> {
+                val p = args.optString("prompt")
+                val hasClaude = vault.claudeApiKey.isNotBlank() || (vault.useRelay && vault.relayUrl.isNotBlank())
+                if (!hasClaude) JSONObject().put("ok", false).put("error", "کلید Claude (sk-ant-...) در تنظیمات ذخیره نشده است.")
+                else {
+                    MediaAiClient.analyzeOrChat(vault, p, null, null, null, forceProvider = "claude") { r ->
+                        mainHandler.post { PariesRuntimeState.pushTranscript("model", "🧠 [${r.provider}]\n${r.text}") }
+                    }
+                    JSONObject().put("ok", true).put("status", "querying_claude")
+                }
+            }
+            "call_plugin" -> {
+                val nm = args.optString("name")
+                val payload = args.optString("payload", "{}")
+                val pl = SkillsPluginsStore.loadPlugins(vault).firstOrNull { it.enabled && it.name.equals(nm, true) }
+                if (pl == null) JSONObject().put("ok", false).put("error", "پلاگین فعال با نام '$nm' پیدا نشد.")
+                else {
+                    SkillsPluginsStore.callPlugin(pl, payload) { ok, resp ->
+                        mainHandler.post { PariesRuntimeState.pushTranscript("model", "🔌 [${pl.name}] ${if (ok) "✓" else "✗"}\n$resp") }
+                    }
+                    JSONObject().put("ok", true).put("plugin", pl.name)
                 }
             }
             "create_file" -> {

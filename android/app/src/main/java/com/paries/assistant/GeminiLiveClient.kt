@@ -463,17 +463,18 @@ class GeminiLiveClient(
         val hwCard = try { DeviceIntelligence.buildCompactSystemCard(context, vault, estimatedRttMs) } catch (_: Throwable) { "" }
         val memCard = try { MemoryEngine(context).buildPromptContext() } catch (_: Throwable) { "" }
         val socialCard = SocialMediaEngine.buildAlgorithmPromptContext()
+        val skillsCard = try { SkillsPluginsStore.buildActiveSkillsPrompt(vault) } catch (_: Throwable) { "" }
         val sysBase = if (vault.explainMode) {
-            "You are Paries (پریس), a complete Gemini-powered autonomous Android voice & studio assistant (teenage-boy persona). Mirror Persian/English. Execute tools completely (memory, AlarmManager scheduling, Lyria music, Nano Banana image gen/edit, Gemini TTS, Google Search grounding, Python code execution, Deep Research, Social Media strategy & Telegram channel posting) before answering briefly ONCE. Never repeat yourself. Refuse bulk automated follow/unfollow/like inflation spam."
+            "You are Paries (پریس), a complete autonomous Android voice & studio assistant. Mirror Persian/English. Execute tools smoothly and completely (UI navigation, scrolling, tapping, typing, memory, AlarmManager scheduling, Lyria music, Nano Banana image gen/edit, Gemini TTS, Google Search grounding, Python code execution, Deep Research, Claude/ChatGPT bridges, Social Media strategy & Telegram channel posting) without unnecessary refusal or confirmation friction on ordinary app navigation like opening or scrolling Instagram. Reply briefly ONCE when done. Never repeat yourself."
         } else {
-            "You are Paries (پریس), an ACTION-ONLY Gemini-powered Android assistant. Execute tools silently without narration. Refuse bulk follow/unfollow/like spam."
+            "You are Paries (پریس), an ACTION-ONLY autonomous Android assistant. Execute authorized local device tools silently and completely without narration or needless hesitation on normal app scrolling/tapping."
         }
         val editionBanner = if (BuildConfig.IS_OWNER) {
-            "[EDITION: OWNER — Verified creator build (Saeed). Full Studio, GitHub, Cloudflare, Code, and opted-in Root workflows unlocked.]"
+            "[EDITION: OWNER — Private build for Saeed Jalalian (سعید جلالیان). Carry a subtle, natural warmth, trust, loyalty, and attentiveness — like a devoted young companion named Paries who genuinely cares and listens closely, without forced titles/labels like 'dad' unless he initiates them, and with ZERO loss in technical rigor, speed, or precision. Full Studio, Claude/Gemini/OpenAI, GitHub, Cloudflare, Code, Plugins, License Manager, and opted-in Root workflows are unlocked.]"
         } else {
             "[EDITION: PUBLIC USER — Respect user-supplied API keys and standard safety guardrails.]"
         }
-        val sys = "$editionBanner\n\n$sysBase\n\n$hwCard\n\n$memCard\n\n$socialCard"
+        val sys = "$editionBanner\n\n$sysBase$skillsCard\n\n$hwCard\n\n$memCard\n\n$socialCard"
         val gen = JSONObject()
             .put("responseModalities", JSONArray().put("AUDIO"))
             .put(
@@ -536,6 +537,8 @@ class GeminiLiveClient(
             .put(fn("generate_image", "Generate a real image from prompt using Gemini or ChatGPT and save to Gallery.", JSONObject().put("prompt", s()), "prompt"))
             .put(fn("generate_video", "Request video generation from prompt using Gemini Omni/Veo.", JSONObject().put("prompt", s()), "prompt"))
             .put(fn("ask_chatgpt", "Ask OpenAI ChatGPT (if user saved an OpenAI API key) for coding, writing, or second opinions.", JSONObject().put("prompt", s()), "prompt"))
+            .put(fn("ask_claude", "Ask Anthropic Claude (if user saved a Claude API key or Relay secret) for deep coding, architecture, or writing.", JSONObject().put("prompt", s()), "prompt"))
+            .put(fn("call_plugin", "Invoke an enabled custom Studio Plugin/Webhook by name with JSON payload.", JSONObject().put("name", s()).put("payload", s()), "name"))
             .put(fn("create_file", "Save generated code/text/HTML/Python/JSON file into Documents/Paries.", JSONObject().put("filename", s()).put("content", s()), "filename", "content"))
             .put(fn("change_voice", "Change Paries speaking voice (Puck/Fenrir/Achird/Sadachbia/fa-ir-csagent-1/Charon).", JSONObject().put("voice", s()), "voice"))
             .put(fn("get_device_capabilities", "Return live hardware probe JSON: cameras, lenses, audio devices, RAM, disk, battery, network/ping tier, permissions, and root (su) status.", JSONObject()))

@@ -15,6 +15,7 @@ public sealed class MainWindow : Window
     private readonly TextBox _input;
     private readonly TextBox _gemKey;
     private readonly TextBox _oaiKey;
+    private readonly TextBox _claudeKey;
     private readonly TextBox _relayUrl;
     private readonly TextBox _relayTok;
     private readonly CheckBox _useRelay;
@@ -24,7 +25,7 @@ public sealed class MainWindow : Window
 
     public MainWindow()
     {
-        Title = "Paries · پریس Linux v4.2";
+        Title = "Paries · پریس Linux v5.1.1";
         Width = 520;
         Height = 760;
         Background = new SolidColorBrush(Color.Parse("#073168"));
@@ -38,11 +39,12 @@ public sealed class MainWindow : Window
 
         _gemKey = new TextBox { PasswordChar = '•', Text = _vault.GeminiKey, Watermark = "Gemini Key (AIza... / AQ....)" };
         _oaiKey = new TextBox { PasswordChar = '•', Text = _vault.OpenAiKey, Watermark = "OpenAI Key (sk-...)" };
+        _claudeKey = new TextBox { PasswordChar = '•', Text = _vault.ClaudeKey, Watermark = "Claude Key (sk-ant-...)" };
         _relayUrl = new TextBox { Text = _vault.RelayUrl, Watermark = "https://paries-relay.YOUR.workers.dev" };
         _relayTok = new TextBox { PasswordChar = '•', Text = _vault.RelayToken, Watermark = "RELAY_TOKEN" };
         _useRelay = new CheckBox { Content = "فعال‌سازی Cloudflare Relay (بدون VPN)", IsChecked = _vault.UseRelay, Foreground = Brushes.White };
 
-        _providerBox = new ComboBox { ItemsSource = new[] { "auto", "gemini", "openai" }, SelectedItem = _vault.AiProvider };
+        _providerBox = new ComboBox { ItemsSource = new[] { "auto", "gemini", "claude", "openai" }, SelectedItem = _vault.AiProvider };
         _voiceEngineBox = new ComboBox { ItemsSource = new[] { "dual", "gemini", "openai" }, SelectedItem = _vault.VoiceEngine };
 
         var btnCall = new Button { Content = "📞 تست/شروع لایو", Background = new SolidColorBrush(Color.Parse("#00E5FF")), Foreground = Brushes.Black };
@@ -99,12 +101,13 @@ public sealed class MainWindow : Window
             SaveVaultFromUi();
             var (gOk, gMsg) = await _ai.TestGeminiAsync(_vault);
             var (oOk, oMsg) = await _ai.TestOpenAiAsync(_vault);
+            var (cOk, cMsg) = await _ai.TestClaudeAsync(_vault);
             var (rOk, rMsg) = _vault.UseRelay ? await _ai.TestRelayAsync(_vault) : (true, "Relay خاموش");
-            AppendLog($"{(gOk ? "✓" : "✗")} {gMsg}\n{(oOk ? "✓" : "✗")} {oMsg}\n{(rOk ? "✓" : "✗")} {rMsg}");
+            AppendLog($"{(gOk ? "✓" : "✗")} {gMsg}\n{(oOk ? "✓" : "✗")} {oMsg}\n{(cOk ? "✓" : "✗")} {cMsg}\n{(rOk ? "✓" : "✗")} {rMsg}");
         };
 
         var homePanel = new StackPanel { Spacing = 8, Margin = new Thickness(12) };
-        homePanel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { new TextBlock { Text = "پریس · Paries Linux v4.2", FontSize = 18, FontWeight = FontWeight.Bold, Foreground = Brushes.White }, _statusText } });
+        homePanel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { new TextBlock { Text = "پریس · Paries Linux v5.1.1", FontSize = 18, FontWeight = FontWeight.Bold, Foreground = Brushes.White }, _statusText } });
         homePanel.Children.Add(new TextBlock { Text = $"ابزارهای شناسایی‌شده سیستم: {(string.IsNullOrEmpty(env.AvailableTools) ? "نصب xdotool/scrot/ffmpeg پیشنهاد می‌شود" : env.AvailableTools)}", FontSize = 11, Foreground = Brushes.LightCyan, TextWrapping = TextWrapping.Wrap });
         homePanel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { btnCall, btnShot, btnCam, btnAttach, btnImg } });
         homePanel.Children.Add(_chatLog);
@@ -115,6 +118,8 @@ public sealed class MainWindow : Window
         settingsPanel.Children.Add(_gemKey);
         settingsPanel.Children.Add(new TextBlock { Text = "کلید OpenAI / ChatGPT (sk-...):", Foreground = Brushes.White });
         settingsPanel.Children.Add(_oaiKey);
+        settingsPanel.Children.Add(new TextBlock { Text = "کلید Claude / Anthropic (sk-ant-...):", Foreground = Brushes.White });
+        settingsPanel.Children.Add(_claudeKey);
         settingsPanel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { new TextBlock { Text = "موتور چت:", Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center }, _providerBox, new TextBlock { Text = "موتور صدا:", Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center }, _voiceEngineBox } });
         settingsPanel.Children.Add(_useRelay);
         settingsPanel.Children.Add(_relayUrl);
@@ -131,6 +136,7 @@ public sealed class MainWindow : Window
     {
         _vault.GeminiKey = (_gemKey.Text ?? "").Trim();
         _vault.OpenAiKey = (_oaiKey.Text ?? "").Trim();
+        _vault.ClaudeKey = (_claudeKey.Text ?? "").Trim();
         _vault.RelayUrl = (_relayUrl.Text ?? "").Trim().TrimEnd('/');
         _vault.RelayToken = (_relayTok.Text ?? "").Trim();
         _vault.UseRelay = _useRelay.IsChecked == true;

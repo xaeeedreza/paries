@@ -91,9 +91,50 @@ enum MacMediaAI {
         return String(raw.prefix(140))
     }
 
+    static func testClaudeKey(_ raw: String, model: String = "claude-sonnet-4-5") async -> (Bool, String) {
+        let key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let relay = KeychainVault.loadRelayUrl().trimmingCharacters(in: .whitespacesAndNewlines)
+        let useRelay = KeychainVault.useRelay() && !relay.isEmpty
+        guard useRelay || key.count >= 15 else { return (false, "فرمت کلید Claude نامعتبر است (sk-ant-...)") }
+        let urlStr = useRelay ? "\(relay)/claude/v1/messages" : "https://api.anthropic.com/v1/messages"
+        var req = URLRequest(url: URL(string: urlStr)!)
+        req.httpMethod = "POST"
+        req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if useRelay { req.setValue(KeychainVault.loadRelayToken(), forHTTPHeaderField: "X-Paries-Token") }
+        if !key.isEmpty { req.setValue(key, forHTTPHeaderField: "x-api-key") }
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["model": model, "max_tokens": 16, "messages": [["role": "user", "content": "OK"]]])
+        do {
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            return (200...299).contains(code) ? (true, "Claude متصل شد · \(model) ✓") : (false, "Claude HTTP \(code)")
+        } catch { return (false, "خطای Claude: \(error.localizedDescription)") }
+    }
+
     static func analyze(prompt: String, fileURL: URL?, provider: String) async -> (Bool, String) {
         let gemKey = KeychainVault.load()
         let oaiKey = KeychainVault.loadOpenAI()
+        let claudeKey = KeychainVault.loadClaude()
+        let relay = KeychainVault.loadRelayUrl().trimmingCharacters(in: .whitespacesAndNewlines)
+        let useRelay = KeychainVault.useRelay() && !relay.isEmpty
+        if provider == "claude" && (!claudeKey.isEmpty || useRelay) {
+            let urlStr = useRelay ? "\(relay)/claude/v1/messages" : "https://api.anthropic.com/v1/messages"
+            var req = URLRequest(url: URL(string: urlStr)!)
+            req.httpMethod = "POST"
+            req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            if useRelay { req.setValue(KeychainVault.loadRelayToken(), forHTTPHeaderField: "X-Paries-Token") }
+            if !claudeKey.isEmpty { req.setValue(claudeKey, forHTTPHeaderField: "x-api-key") }
+            req.httpBody = try? JSONSerialization.data(withJSONObject: ["model": "claude-sonnet-4-5", "max_tokens": 4096, "messages": [["role": "user", "content": prompt]]])
+            do {
+                let (rd, rs) = try await URLSession.shared.data(for: req)
+                let code = (rs as? HTTPURLResponse)?.statusCode ?? 0
+                guard (200...299).contains(code) else { return (false, "Claude HTTP \(code)") }
+                let arr = (try? JSONSerialization.jsonObject(with: rd) as? [String: Any])?["content"] as? [[String: Any]] ?? []
+                let txt = arr.compactMap { ($0["type"] as? String) == "text" ? ($0["text"] as? String) : nil }.joined(separator: "\n")
+                return (true, "[Claude]\n\(txt)")
+            } catch { return (false, error.localizedDescription) }
+        }
         let data = fileURL.flatMap { try? Data(contentsOf: $0) }
         let ext = fileURL?.pathExtension.lowercased() ?? ""
         let isText = ["txt", "md", "py", "swift", "kt", "cs", "js", "ts", "json", "html", "css", "xml"].contains(ext)

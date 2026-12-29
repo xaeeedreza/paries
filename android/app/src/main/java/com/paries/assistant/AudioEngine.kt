@@ -3,6 +3,7 @@ package com.paries.assistant
 import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
@@ -11,6 +12,7 @@ import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
+import android.os.Build
 import android.os.Process
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -34,6 +36,8 @@ class AudioEngine(
 ) {
     @Volatile var micMuted: Boolean = false
     @Volatile var speakerMuted: Boolean = false
+    @Volatile var loudspeakerOn: Boolean = true
+    @Volatile var volumeGain: Float = 1.35f
     @Volatile var highPingJitterMode: Boolean = false
     @Volatile var strictEchoCancel: Boolean = true
     @Volatile private var running = false
@@ -45,7 +49,9 @@ class AudioEngine(
     @Volatile private var recentSpkRms: Float = 0f
     @Volatile private var consecutiveBargeFrames: Int = 0
     @Volatile private var prevAudioMode: Int = AudioManager.MODE_NORMAL
+    @Volatile private var prevSpeakerphoneOn: Boolean = false
     @Volatile private var audioFocusChangedMode: Boolean = false
+    @Volatile private var activeOutputRoute: String = "default"
 
     private val spkQueue = LinkedBlockingQueue<ByteArray>(240)
     private var audioManager: AudioManager? = null
@@ -98,10 +104,13 @@ class AudioEngine(
         audioManager = am
         try {
             prevAudioMode = am.mode
+            @Suppress("DEPRECATION")
+            prevSpeakerphoneOn = am.isSpeakerphoneOn
             if (am.mode != AudioManager.MODE_IN_COMMUNICATION) {
                 am.mode = AudioManager.MODE_IN_COMMUNICATION
                 audioFocusChangedMode = true
             }
+            applyOutputRoute()
         } catch (_: Throwable) {}
 
         // 16 kHz mono PCM16 mic with hardware AEC + NS (disable aggressive AGC so faint echo isn't amplified!)
@@ -149,7 +158,7 @@ class AudioEngine(
         track?.play()
         rec.startRecording()
 
-        PariesRuntimeState.pushDiag("AUDIO DSP: mode=IN_COMM aec=${aec?.enabled == true} ns=${ns?.enabled == true} strict=$strictEchoCancel")
+        PariesRuntimeState.pushDiag("AUDIO DSP v5.1.1: mode=IN_COMM route=$activeOutputRoute gain=${"%.2f".format(volumeGain)} aec=${aec?.enabled == true} ns=${ns?.enabled == true} strict=$strictEchoCancel")
 
         // Dedicated jitter-smoothed speaker playback thread (never stalls OkHttp WS thread!)
         thread(name = "PariesSpkLoop", isDaemon = true) {
@@ -219,22 +228,96 @@ class AudioEngine(
     }
 
     private fun writeBlocking(pcm: ByteArray) {
+        val g = volumeGain.coerceIn(1.0f, 2.2f)
+        val outPcm = if (g > 1.02f) applySoftGain(pcm, g) else pcm
         val now = System.currentTimeMillis()
-        val durationMs = (pcm.size * 1000L) / 48_000L // 24kHz * 2 bytes
+        val durationMs = (outPcm.size * 1000L) / 48_000L // 24kHz * 2 bytes
         estimatedPlayoutEndMs = max(now, estimatedPlayoutEndMs) + durationMs
         lastPlayoutActiveMs = estimatedPlayoutEndMs
-        val rms = computeRms(pcm)
+        val rms = computeRms(outPcm)
         recentSpkRms = max(rms, recentSpkRms * 0.85f)
         onLevel(rms)
         try {
             var off = 0
-            while (off < pcm.size && running && !speakerMuted) {
-                val w = track?.write(pcm, off, pcm.size - off, AudioTrack.WRITE_BLOCKING) ?: break
+            while (off < outPcm.size && running && !speakerMuted) {
+                val w = track?.write(outPcm, off, outPcm.size - off, AudioTrack.WRITE_BLOCKING) ?: break
                 if (w <= 0) break
                 totalFramesWritten += (w / 2L)
                 off += w
             }
         } catch (_: Throwable) {}
+    }
+
+    /** Routes call audio cleanly to BT/wired headset if connected, otherwise main Loudspeaker (fixes quiet earpiece bug!). */
+    fun applyOutputRoute() {
+        val am = audioManager ?: (context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager) ?: return
+        audioManager = am
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val devs = am.availableCommunicationDevices
+                val headset = devs.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                        it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                }
+                val speaker = devs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                val earpiece = devs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                val target = when {
+                    headset != null -> headset
+                    loudspeakerOn && speaker != null -> speaker
+                    !loudspeakerOn && earpiece != null -> earpiece
+                    else -> null
+                }
+                if (target != null) {
+                    am.setCommunicationDevice(target)
+                    activeOutputRoute = when (target.type) {
+                        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "loudspeaker"
+                        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "earpiece"
+                        else -> "headset"
+                    }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val hasWiredOrBt = am.isBluetoothScoOn || am.isBluetoothA2dpOn || am.isWiredHeadsetOn
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = if (hasWiredOrBt) false else loudspeakerOn
+                activeOutputRoute = when {
+                    hasWiredOrBt -> "headset"
+                    loudspeakerOn -> "loudspeaker"
+                    else -> "earpiece"
+                }
+            }
+        } catch (_: Throwable) {
+            activeOutputRoute = "fallback"
+        }
+    }
+
+    /** Soft-knee limiter boost so Paries voice stays loud & full without harsh clipping. */
+    private fun applySoftGain(pcm: ByteArray, gain: Float): ByteArray {
+        val out = ByteArray(pcm.size)
+        var i = 0
+        while (i + 1 < pcm.size) {
+            val s = ((pcm[i].toInt() and 0xFF) or (pcm[i + 1].toInt() shl 8)).toShort().toFloat() / 32768f
+            val x = s * gain
+            // Soft cubic/rational saturation above |x|>0.75 for crisp loudness without digital clip
+            val y = when {
+                x > 1.0f -> 1.0f
+                x < -1.0f -> -1.0f
+                abs(x) > 0.72f -> {
+                    val sign = if (x >= 0f) 1f else -1f
+                    val excess = abs(x) - 0.72f
+                    sign * (0.72f + (excess / (1f + excess * 2.8f)) * 0.28f)
+                }
+                else -> x
+            }
+            val iv = (y * 32767f).toInt().coerceIn(-32768, 32767)
+            out[i] = (iv and 0xFF).toByte()
+            out[i + 1] = ((iv shr 8) and 0xFF).toByte()
+            i += 2
+        }
+        return out
     }
 
     fun playPcm24k(pcm: ByteArray) {
@@ -272,6 +355,14 @@ class AudioEngine(
         try { ns?.release() } catch (_: Throwable) {}
         try { agc?.release() } catch (_: Throwable) {}
         try { track?.stop(); track?.release() } catch (_: Throwable) {}
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                audioManager?.clearCommunicationDevice()
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager?.isSpeakerphoneOn = prevSpeakerphoneOn
+            }
+        } catch (_: Throwable) {}
         if (audioFocusChangedMode) {
             try { audioManager?.mode = prevAudioMode } catch (_: Throwable) {}
             audioFocusChangedMode = false

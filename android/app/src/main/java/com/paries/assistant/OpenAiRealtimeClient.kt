@@ -93,11 +93,14 @@ class OpenAiRealtimeClient(
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 PariesRuntimeState.pushDiag("OAI-RT open HTTP ${response.code}, sending session.update")
                 val hwCard = try { DeviceIntelligence.buildCompactSystemCard(context, vault, 0L) } catch (_: Throwable) { "" }
+                val editionTone = if (BuildConfig.IS_OWNER)
+                    "Owner edition for Saeed Jalalian: subtle, natural warmth, trust, and attentiveness without forced labels like 'dad' and with zero loss in technical precision."
+                else "Public user edition."
                 val upd = JSONObject()
                     .put("type", "session.update")
                     .put("session", JSONObject()
                         .put("type", "realtime")
-                        .put("instructions", "You are Paries (پریس), a fast friendly teenage-boy Android voice assistant. Mirror Persian/English cleanly and never repeat yourself.\n\n$hwCard")
+                        .put("instructions", "You are Paries (پریس), a fast friendly autonomous Android voice assistant. $editionTone Mirror Persian/English cleanly and never repeat yourself.\n\n$hwCard")
                         .put("output_modalities", JSONArray().put("audio"))
                         .put("audio", JSONObject()
                             .put("input", JSONObject().put("format", JSONObject().put("type", "audio/pcm").put("rate", 24000)))

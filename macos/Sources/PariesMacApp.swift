@@ -8,7 +8,7 @@ struct PariesMacApp: App {
     @State private var orbController: FloatingOrbPanelController?
 
     var body: some Scene {
-        WindowGroup("Paries · پریس v4.1") {
+        WindowGroup("Paries · پریس v5.1.1") {
             PariesMacMainView(live: live, onHideOrb: { orbController?.hide() }, onShowOrb: { orbController?.show() })
                 .environment(\.layoutDirection, .rightToLeft)
                 .frame(minWidth: 460, minHeight: 680)
@@ -22,7 +22,7 @@ struct PariesMacApp: App {
         .windowStyle(.hiddenTitleBar)
 
         MenuBarExtra("Paries", systemImage: "waveform.circle.fill") {
-            Text("پریس v4.1 · \(live.statusLabel)")
+            Text("پریس v5.1.1 · \(live.statusLabel)")
             Button(live.connected || live.connState == "connecting" ? "قطع تماس" : "شروع تماس") {
                 if live.connected || live.connState == "connecting" { live.disconnect() } else { live.connect() }
             }
@@ -108,6 +108,8 @@ struct PariesMacMainView: View {
     @State private var draft = ""
     @State private var gemKey = KeychainVault.load()
     @State private var oaiKey = KeychainVault.loadOpenAI()
+    @State private var claudeKey = KeychainVault.loadClaude()
+    @State private var claudeMsg = ""
     @State private var relayToken = KeychainVault.loadRelayToken()
     @State private var relayMsg = ""
     @State private var gemMsg = ""
@@ -122,7 +124,7 @@ struct PariesMacMainView: View {
             LinearGradient(colors: [Color(red: 0.04, green: 0.24, blue: 0.52), Color(red: 0.02, green: 0.13, blue: 0.30)], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
             VStack(spacing: 10) {
                 HStack {
-                    Text("پریس · macOS v4.2").font(.headline).foregroundStyle(.white)
+                    Text("پریس · macOS v5.1.1").font(.headline).foregroundStyle(.white)
                     Spacer()
                     Circle().fill(live.connState == "connected" ? Color.green : live.connState == "connecting" ? Color.orange : live.connState == "error" ? Color.red : Color.gray).frame(width: 8, height: 8)
                     Text(live.statusLabel).font(.caption).foregroundStyle(.cyan).lineLimit(1)
@@ -168,9 +170,9 @@ struct PariesMacMainView: View {
                             if let u = attachedURL {
                                 attachedURL = nil; live.messages.append(("user", "📎 \(u.lastPathComponent)\n\(t)"))
                                 Task { let (_, m) = await MacMediaAI.analyze(prompt: t, fileURL: u, provider: live.aiProvider); live.messages.append(("model", m)) }
-                            } else if live.aiProvider == "openai" && !t.isEmpty {
+                            } else if (live.aiProvider == "openai" || live.aiProvider == "claude") && !t.isEmpty {
                                 live.messages.append(("user", t))
-                                Task { let (_, m) = await MacMediaAI.analyze(prompt: t, fileURL: nil, provider: "openai"); live.messages.append(("model", m)) }
+                                Task { let (_, m) = await MacMediaAI.analyze(prompt: t, fileURL: nil, provider: live.aiProvider); live.messages.append(("model", m)) }
                             } else if !t.isEmpty { live.sendText(t) }
                         }
                     }
@@ -205,19 +207,30 @@ struct PariesMacMainView: View {
                                 }
                                 if !oaiMsg.isEmpty { Text(oaiMsg).font(.caption).foregroundStyle(oaiMsg.hasPrefix("✓") ? .green : .red) }
                                 Picker("موتور:", selection: $live.aiProvider) {
-                                    Text("خودکار").tag("auto"); Text("Gemini").tag("gemini"); Text("ChatGPT").tag("openai")
+                                    Text("خودکار").tag("auto"); Text("Gemini").tag("gemini"); Text("Claude").tag("claude"); Text("GPT").tag("openai")
                                 }.pickerStyle(.segmented).onChange(of: live.aiProvider) { _, v in UserDefaults.standard.set(v, forKey: "paries_provider") }
+                                Text("🧠 کلید Claude / Anthropic (sk-ant-...)").foregroundStyle(.white).bold()
+                                SecureField("Claude Key", text: $claudeKey).textFieldStyle(.roundedBorder)
+                                HStack {
+                                    Button("✓ ذخیره Claude") {
+                                        KeychainVault.saveClaude(claudeKey)
+                                        Task { let (ok, m) = await MacMediaAI.testClaudeKey(claudeKey); claudeMsg = "\(ok ? "✓" : "✗") \(m)" }
+                                    }
+                                    Button("🔍 تست Claude") { Task { let (ok, m) = await MacMediaAI.testClaudeKey(claudeKey); claudeMsg = "\(ok ? "✓" : "✗") \(m)" } }
+                                }
+                                if !claudeMsg.isEmpty { Text(claudeMsg).font(.caption).foregroundStyle(claudeMsg.hasPrefix("✓") ? .green : .red) }
                             }
                             Divider()
                             Group {
                                 Text("☁️ Cloudflare Relay (بدون فیلترشکن)").foregroundStyle(.white).bold()
                                 Toggle("فعال‌سازی Relay", isOn: $live.useRelay).foregroundStyle(.white)
-                                    .onChange(of: live.useRelay) { _, v in UserDefaults.standard.set(v, forKey: "paries_use_relay") }
+                                    .onChange(of: live.useRelay) { _, v in UserDefaults.standard.set(v, forKey: "paries_use_relay"); UserDefaults.standard.set(v, forKey: "use_relay") }
                                 TextField("https://paries-relay.YOUR.workers.dev", text: $live.relayUrl).textFieldStyle(.roundedBorder)
                                 SecureField("RELAY_TOKEN", text: $relayToken).textFieldStyle(.roundedBorder)
                                 HStack {
                                     Button("ذخیره و تست Relay") {
                                         UserDefaults.standard.set(live.relayUrl, forKey: "paries_relay_url")
+                                        UserDefaults.standard.set(live.relayUrl, forKey: "relay_url")
                                         KeychainVault.saveRelayToken(relayToken)
                                         Task {
                                             guard let u = URL(string: live.relayUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/ ")) + "/health") else { relayMsg = "✗ آدرس نامعتبر"; return }

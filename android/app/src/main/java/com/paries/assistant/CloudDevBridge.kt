@@ -43,7 +43,7 @@ object CloudDevBridge {
         return target.absolutePath
     }
 
-    // ---------------- Multi-Model Code Generation ----------------
+    // ---------------- Multi-Model Code Generation (Gemini / Claude / OpenAI) ----------------
     fun generateCode(
         vault: VaultStore,
         language: String,
@@ -52,7 +52,37 @@ object CloudDevBridge {
         onDone: (DevResult) -> Unit
     ) {
         Thread {
-            val sys = "You are an elite software architect inside Paries Dev Studio. Output COMPLETE, runnable, production-grade $language code inside ONE clean fenced code block. Zero ellipses or placeholders."
+            val skills = SkillsPluginsStore.buildActiveSkillsPrompt(vault)
+            val sys = "You are an elite software architect inside Paries Dev Studio. Output COMPLETE, runnable, production-grade $language code inside ONE clean fenced code block. Zero ellipses or placeholders.$skills"
+            if (model.startsWith("claude-")) {
+                val relay = vault.relayUrl.trim().trimEnd('/')
+                val useRelay = vault.useRelay && relay.isNotEmpty()
+                if (!useRelay && vault.claudeApiKey.isBlank()) {
+                    onDone(DevResult(false, "برای مدل $model کلید Claude (sk-ant-...) یا Cloudflare Relay لازم است.")); return@Thread
+                }
+                val url = if (useRelay) "$relay/claude/v1/messages" else "https://api.anthropic.com/v1/messages"
+                val body = JSONObject()
+                    .put("model", model)
+                    .put("max_tokens", 8192)
+                    .put("system", sys)
+                    .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
+                try {
+                    val rb = Request.Builder().url(url).addHeader("anthropic-version", "2023-06-01")
+                    if (useRelay) rb.addHeader("X-Paries-Token", vault.relayToken.trim())
+                    if (vault.claudeApiKey.isNotBlank()) rb.addHeader("x-api-key", vault.claudeApiKey.trim())
+                    http.newCall(rb.post(body.toString().toRequestBody(jsonType)).build()).execute().use { r ->
+                        val raw = r.body?.string().orEmpty()
+                        if (!r.isSuccessful) { onDone(DevResult(false, "Claude HTTP ${r.code}: ${raw.take(180)}")); return@Thread }
+                        val arr = JSONObject(raw).optJSONArray("content") ?: JSONArray()
+                        val txt = (0 until arr.length()).mapNotNull {
+                            val o = arr.getJSONObject(it)
+                            if (o.optString("type") == "text") o.optString("text") else null
+                        }.joinToString("\n")
+                        onDone(DevResult(true, stripFence(txt), model))
+                    }
+                } catch (t: Throwable) { onDone(DevResult(false, "خطای شبکه Claude: ${t.message}")) }
+                return@Thread
+            }
             val useOai = model.startsWith("gpt-")
             if (useOai) {
                 val relay = vault.relayUrl.trim().trimEnd('/')
