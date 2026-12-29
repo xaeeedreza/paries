@@ -1049,7 +1049,10 @@ public partial class MainWindow : Window
             }
             if (!_studioWebViewReady)
             {
-                await _studioWebView.EnsureCoreWebView2Async();
+                var wvData = Path.Combine(ConfigStore.DataDir, "webview2_data");
+                Directory.CreateDirectory(wvData);
+                var env = await Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateAsync(null, wvData);
+                await _studioWebView.EnsureCoreWebView2Async(env);
                 _studioWebViewReady = true;
             }
             _studioWebView.NavigateToString(html);

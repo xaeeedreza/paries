@@ -955,7 +955,7 @@ public sealed class AgentEngine : IAsyncDisposable
             }
             case "analyze_media":
             {
-                var mr = await MediaAiService.AnalyzeMediaAsync(Str(args, "prompt", "Analyze this file in Persian."), Str(args, "file_path"), Str(args, "provider", Settings.AiProvider), ct).ConfigureAwait(false);
+                var mr = await MediaAiService.AnalyzeMediaAsync(Str(args, "prompt", "Analyze this file in Persian."), Str(args, "file_path"), Str(args, "provider", Settings.AiProvider), Settings, null, null, ct).ConfigureAwait(false);
                 return new JsonObject { ["ok"] = mr.Ok, ["provider"] = mr.Provider, ["analysis"] = mr.Text, ["error"] = mr.Error };
             }
             case "ask_chatgpt":

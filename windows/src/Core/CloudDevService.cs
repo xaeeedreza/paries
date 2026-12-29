@@ -64,9 +64,8 @@ public static class CloudDevService
                     var acc = new StringBuilder();
                     await using var st = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false);
                     using var sr = new StreamReader(st);
-                    while (!sr.EndOfStream)
+                    while (await sr.ReadLineAsync().ConfigureAwait(false) is { } line)
                     {
-                        var line = await sr.ReadLineAsync().ConfigureAwait(false);
                         if (string.IsNullOrEmpty(line) || !line.StartsWith("data:", StringComparison.Ordinal)) continue;
                         var data = line[5..].Trim();
                         if (data == "[DONE]") break;
@@ -115,9 +114,8 @@ public static class CloudDevService
                         var acc = new StringBuilder();
                         await using var st = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false);
                         using var sr = new StreamReader(st);
-                        while (!sr.EndOfStream)
+                        while (await sr.ReadLineAsync().ConfigureAwait(false) is { } line)
                         {
-                            var line = await sr.ReadLineAsync().ConfigureAwait(false);
                             if (string.IsNullOrEmpty(line) || !line.StartsWith("data:", StringComparison.Ordinal)) continue;
                             var data = line[5..].Trim();
                             if (data == "[DONE]") break;
@@ -166,9 +164,8 @@ public static class CloudDevService
                 var acc = new StringBuilder();
                 await using var st = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false);
                 using var sr = new StreamReader(st);
-                while (!sr.EndOfStream)
+                while (await sr.ReadLineAsync().ConfigureAwait(false) is { } line)
                 {
-                    var line = await sr.ReadLineAsync().ConfigureAwait(false);
                     if (string.IsNullOrEmpty(line) || !line.StartsWith("data:", StringComparison.Ordinal)) continue;
                     var data = line[5..].Trim();
                     if (data == "[DONE]" || data.Length == 0) continue;
