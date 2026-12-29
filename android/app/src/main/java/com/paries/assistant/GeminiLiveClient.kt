@@ -61,6 +61,8 @@ class GeminiLiveClient(
     @Volatile private var resumeHandle: String? = null
     @Volatile private var prevTurnText = ""
     @Volatile private var currTurnText = ""
+    @Volatile private var lastModelEndMs = 0L
+    private val recentModelHistory = ArrayDeque<String>()
     @Volatile private var hadNewInputOrTool = true
     @Volatile private var suppressAudio = false
     @Volatile private var reconnectAttempts = 0
@@ -387,10 +389,21 @@ class GeminiLiveClient(
                 currTurnText = ""
                 audio.flushSpeaker()
             }
-            sc.optJSONObject("inputTranscription")?.optString("text")?.takeIf { it.isNotBlank() }?.let {
+            sc.optJSONObject("inputTranscription")?.optString("text")?.takeIf { it.isNotBlank() }?.let { txt ->
+                // Semantic Self-Echo Rejection Filter (3rd defense layer after Hardware AEC + Playout Gate!)
+                val inEchoWindow = audio.isInEchoTail || (System.currentTimeMillis() - lastModelEndMs) < 5500L
+                val isSelfEcho = inEchoWindow && (
+                    isEchoOverlap(currTurnText, txt) ||
+                    isEchoOverlap(prevTurnText, txt) ||
+                    synchronized(recentModelHistory) { recentModelHistory.any { isEchoOverlap(it, txt) } }
+                )
+                if (isSelfEcho) {
+                    PariesRuntimeState.pushDiag("ECHO_FILTER dropped self-voice transcript: ${txt.take(60)}")
+                    return
+                }
                 hadNewInputOrTool = true
                 suppressAudio = false
-                onTranscript("user", it)
+                onTranscript("user", txt)
             }
             sc.optJSONObject("outputTranscription")?.optString("text")?.takeIf { it.isNotBlank() }?.let {
                 currTurnText += it
@@ -413,7 +426,13 @@ class GeminiLiveClient(
             }
             if (sc.optBoolean("turnComplete")) {
                 if (currTurnText.isNotBlank() && !suppressAudio) {
-                    prevTurnText = currTurnText.trim()
+                    val fin = currTurnText.trim()
+                    prevTurnText = fin
+                    lastModelEndMs = System.currentTimeMillis()
+                    synchronized(recentModelHistory) {
+                        if (recentModelHistory.size >= 4) recentModelHistory.removeFirst()
+                        recentModelHistory.addLast(fin)
+                    }
                     hadNewInputOrTool = false
                 }
                 currTurnText = ""
@@ -430,6 +449,16 @@ class GeminiLiveClient(
         return a.intersect(b).size.toDouble() / minOf(a.size, b.size) >= 0.72
     }
 
+    private fun isEchoOverlap(modelText: String, heardText: String): Boolean {
+        if (modelText.isBlank() || heardText.isBlank()) return false
+        val re = Regex("[\\p{L}\\p{N}]{2,}")
+        val m = re.findAll(modelText.lowercase()).map { it.value }.toSet()
+        val h = re.findAll(heardText.lowercase()).map { it.value }.toSet()
+        if (m.isEmpty() || h.isEmpty()) return false
+        // Reject if >=55% of words heard match the AI's own recent speech!
+        return h.intersect(m).size.toDouble() / h.size >= 0.55
+    }
+
     private fun buildSetupJson(isReconnect: Boolean): JSONObject {
         val hwCard = try { DeviceIntelligence.buildCompactSystemCard(context, vault, estimatedRttMs) } catch (_: Throwable) { "" }
         val memCard = try { MemoryEngine(context).buildPromptContext() } catch (_: Throwable) { "" }
@@ -439,7 +468,12 @@ class GeminiLiveClient(
         } else {
             "You are Paries (پریس), an ACTION-ONLY Gemini-powered Android assistant. Execute tools silently without narration. Refuse bulk follow/unfollow/like spam."
         }
-        val sys = "$sysBase\n\n$hwCard\n\n$memCard\n\n$socialCard"
+        val editionBanner = if (BuildConfig.IS_OWNER) {
+            "[EDITION: OWNER — Verified creator build (Saeed). Full Studio, GitHub, Cloudflare, Code, and opted-in Root workflows unlocked.]"
+        } else {
+            "[EDITION: PUBLIC USER — Respect user-supplied API keys and standard safety guardrails.]"
+        }
+        val sys = "$editionBanner\n\n$sysBase\n\n$hwCard\n\n$memCard\n\n$socialCard"
         val gen = JSONObject()
             .put("responseModalities", JSONArray().put("AUDIO"))
             .put(
@@ -456,6 +490,17 @@ class GeminiLiveClient(
             .put("inputAudioTranscription", JSONObject())
             .put("outputAudioTranscription", JSONObject())
             .put("tools", JSONArray().put(JSONObject().put("functionDeclarations", buildTools())))
+            .put(
+                "realtimeInputConfig",
+                JSONObject().put(
+                    "automaticActivityDetection",
+                    JSONObject()
+                        .put("startOfSpeechSensitivity", if (vault.strictEchoCancel) "START_SENSITIVITY_LOW" else "START_SENSITIVITY_HIGH")
+                        .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
+                        .put("prefixPaddingMs", if (vault.strictEchoCancel) 140 else 40)
+                        .put("silenceDurationMs", if (vault.strictEchoCancel) 420 else 220)
+                )
+            )
             .put("contextWindowCompression", JSONObject().put("slidingWindow", JSONObject()))
             .put(
                 "sessionResumption",
@@ -510,5 +555,10 @@ class GeminiLiveClient(
             .put(fn("deep_research", "Run a multi-source Persian Deep Research report with citations.", JSONObject().put("topic", s()), "topic"))
             .put(fn("social_strategy", "Get algorithm signals, specs, and best posting times for instagram|youtube|tiktok|telegram|x|linkedin.", JSONObject().put("platform", s()), "platform"))
             .put(fn("post_telegram_channel", "Publish a post directly to the user's OWN configured Telegram channel/chat via official Bot API.", JSONObject().put("text", s()), "text"))
+            .put(fn("github_push_file", "Create or update a file directly inside user's configured GitHub repo.", JSONObject().put("path", s()).put("content", s()).put("message", s()), "path", "content"))
+            .put(fn("github_create_release", "Create a GitHub Release directly in user's configured repo.", JSONObject().put("tag", s()).put("title", s()).put("notes", s()), "tag"))
+            .put(fn("github_trigger_build", "Trigger a GitHub Actions workflow (e.g. ci-release.yml) to compile Android APK / Windows EXE / Linux / macOS / iOS.", JSONObject().put("workflow", s()).put("ref", s())))
+            .put(fn("cloudflare_list_workers", "List all Cloudflare Workers on the user's connected Cloudflare account.", JSONObject()))
+            .put(fn("cloudflare_deploy_worker", "Deploy/update a Cloudflare Worker JS script directly from the device.", JSONObject().put("name", s()).put("js_code", s()), "name", "js_code"))
     }
 }

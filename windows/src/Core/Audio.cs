@@ -61,8 +61,13 @@ public sealed class Speaker : IDisposable
     public bool Muted { get; set; }
     public event Action<float>? Level;
     public DateTime LastPlayedUtc { get; private set; } = DateTime.MinValue;
+    public DateTime EstimatedPlayoutEndUtc { get; private set; } = DateTime.MinValue;
+    public float RecentRms { get; private set; }
 
-    public bool IsPlaying => _buf != null && _buf.BufferedBytes > 480;
+    public bool IsPlaying => (_buf != null && _buf.BufferedBytes > 480) || DateTime.UtcNow < EstimatedPlayoutEndUtc;
+
+    public bool IsInEchoTail(int tailMs = 650) =>
+        !Muted && (IsPlaying || (DateTime.UtcNow - EstimatedPlayoutEndUtc).TotalMilliseconds < tailMs);
 
     public void Start()
     {
@@ -77,13 +82,23 @@ public sealed class Speaker : IDisposable
     {
         if (Muted || _buf == null) return;
         _buf.AddSamples(pcm24k, 0, pcm24k.Length);
-        LastPlayedUtc = DateTime.UtcNow;
+        var now = DateTime.UtcNow;
+        LastPlayedUtc = now;
+        var durMs = pcm24k.Length * 1000.0 / 48000.0; // 24kHz * 2 bytes
+        EstimatedPlayoutEndUtc = (EstimatedPlayoutEndUtc > now ? EstimatedPlayoutEndUtc : now).AddMilliseconds(durMs);
         double sum = 0;
         for (int i = 0; i + 1 < pcm24k.Length; i += 2) { short s = (short)(pcm24k[i] | (pcm24k[i + 1] << 8)); sum += s * (double)s; }
-        Level?.Invoke((float)(Math.Sqrt(sum / Math.Max(1, pcm24k.Length / 2)) / 32768.0));
+        var rms = (float)(Math.Sqrt(sum / Math.Max(1, pcm24k.Length / 2)) / 32768.0);
+        RecentRms = Math.Max(rms, RecentRms * 0.85f);
+        Level?.Invoke(rms);
     }
 
-    public void Flush() { try { _buf?.ClearBuffer(); } catch { } }
+    public void Flush()
+    {
+        try { _buf?.ClearBuffer(); } catch { }
+        EstimatedPlayoutEndUtc = DateTime.MinValue;
+        RecentRms = 0f;
+    }
 
     public void Stop()
     {

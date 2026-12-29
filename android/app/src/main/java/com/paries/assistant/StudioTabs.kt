@@ -37,15 +37,72 @@ fun StudioTab(
     var prompt by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var activeTool by remember { mutableStateOf("lyria") }
+    var subTab by remember { mutableStateOf("media") } // media | code | cloud | fleet
     var outputText by remember { mutableStateOf("یک ابزار از بالا انتخاب کنید و پرامپت را بنویسید (یا از چت صوتی مستقیم بگویید!).") }
     var outputAudio by remember { mutableStateOf<String?>(null) }
     var outputBmp by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var fleetDevices by remember { mutableStateOf<List<FleetDevice>>(emptyList()) }
+    var fleetMsg by remember { mutableStateOf("برای دیدن دستگاه‌های آنلاین، روی «به‌روزرسانی» بزنید.") }
 
     Column(
         modifier = modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        StudioCard("🎛 استودیو کامل جمینای (v5.0 · Lyria 4 · Nano Banana 3 · TTS · Omni)") {
+        // Unified Studio Sub-Tabs (Zero interference with live voice call!)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0x550A4485))
+                .border(1.dp, Color(0x66A5F3FC), RoundedCornerShape(14.dp))
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            StudioChip("🎵 رسانه AI", Modifier.weight(1f), active = subTab == "media") { subTab = "media" }
+            StudioChip("💻 کد", Modifier.weight(1f), active = subTab == "code") { subTab = "code" }
+            StudioChip("🐙 گیت/کلود", Modifier.weight(1f), active = subTab == "cloud") { subTab = "cloud" }
+            StudioChip("🖥 دستگاه‌ها", Modifier.weight(1f), active = subTab == "fleet") {
+                subTab = "fleet"
+                FleetClient.fetchDevices(vault) { ok, msg, list -> fleetMsg = msg; if (ok) fleetDevices = list }
+            }
+        }
+
+        if (subTab == "code" || subTab == "cloud") {
+            DevCodeAndCloudSection(ctx = ctx, vault = vault, mode = subTab)
+            Spacer(Modifier.height(14.dp))
+            return@Column
+        }
+
+        if (subTab == "fleet") {
+            StudioCard("🖥 داشبورد زنده همه دستگاه‌ها (Cloudflare KV · PARIES_FLEET)") {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    StudioChip("🔄 به‌روزرسانی ناوگان", Modifier.weight(1f), active = true) {
+                        FleetClient.sendHeartbeat(ctx, vault, PariesRuntimeState.connState.value, PariesRuntimeState.statusLabel.value, PariesRuntimeState.estimatedRttMs.value)
+                        FleetClient.fetchDevices(vault) { ok, msg, list -> fleetMsg = msg; if (ok) fleetDevices = list }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(fleetMsg, color = Color(0xFFA5F3FC), fontSize = 11.sp)
+                fleetDevices.forEach { d ->
+                    val agoSec = ((System.currentTimeMillis() - d.lastSeenMs) / 1000L).coerceAtLeast(0L)
+                    val alive = agoSec < 120L
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x33041326)).padding(9.dp)
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("${if (alive) "🟢" else "⚪"} ${d.name} [${d.edition.uppercase()}]", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                            Text("${d.platform} · v${d.version} · PoP: ${d.cfColo} · ${if (d.batteryPct >= 0) "🔋${d.batteryPct}%" else ""}", color = Color(0xFFBBDDF7), fontSize = 10.sp)
+                            Text("وضعیت: ${d.status} ${if (d.activeAction.isNotBlank()) "— ${d.activeAction}" else ""} · RTT ${d.rttMs}ms · ${agoSec}s پیش", color = Color(0xFF93E5FF), fontSize = 10.sp)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            return@Column
+        }
+
+        StudioCard("🎛 استودیو کامل جمینای (v5.1 · Lyria 4 · Nano Banana 3 · TTS · Omni)") {
             val tools = listOf(
                 "lyria" to "🎵 آهنگ Lyria",
                 "tts" to "🎙 گوینده TTS",

@@ -3,6 +3,10 @@ main = "worker.js"
 compatibility_date = "2026-12-28"
 workers_dev = true
 
+[[kv_namespaces]]
+binding = "FLEET_KV"
+id = "dc2f684978a241fa8f6e65a67742638e"
+
 [observability]
 enabled = true
 head_sampling_rate = 1

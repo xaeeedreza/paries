@@ -336,10 +336,10 @@ private fun PariesScreen(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    "پریس · v${BuildConfig.VERSION_NAME}",
-                    color = Color.White,
+                    if (BuildConfig.IS_OWNER) "پریس مالک · v${BuildConfig.VERSION_NAME}" else "پریس · v${BuildConfig.VERSION_NAME}",
+                    color = if (BuildConfig.IS_OWNER) Color(0xFFFFD166) else Color.White,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 13.5.sp,
+                    fontSize = 13.sp,
                     maxLines = 1,
                     softWrap = false,
                     modifier = Modifier.weight(1f)
@@ -354,7 +354,7 @@ private fun PariesScreen(
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 155.dp)
+                    modifier = Modifier.widthIn(max = 155.dp).clickable { onToggleCall() }
                 )
             }
 
@@ -859,6 +859,46 @@ private fun PariesScreen(
                             ) { Text(if (testingRelay) "تست..." else "🔍 تست Relay", fontWeight = FontWeight.Bold, fontSize = 11.5.sp) }
                         }
                         relayMsg?.let { (ok, msg) -> Spacer(Modifier.height(6.dp)); StatusPill(ok, msg) }
+                    }
+
+                    GlassCard("🔇 حذف کامل اکو (Anti-Echo DSP)") {
+                        var strictAec by remember { mutableStateOf(vault.strictEchoCancel) }
+                        SwitchRow("قفل سخت‌گیرانه ضد بازگشت صدا (حتی کنار اسپیکر!)", strictAec) {
+                            strictAec = it
+                            vault.strictEchoCancel = it
+                            onReconnect()
+                        }
+                        Text("از MODE_IN_COMMUNICATION، بافر دقیق خروجی AudioTrack، دم ۶۵۰ میلی‌ثانیه‌ای و فیلتر معنایی جلوگیری از تبدیل صدای خود هوش مصنوعی به پرامپت استفاده می‌کند.", color = Color(0xFFBBDDF7), fontSize = 10.5.sp, lineHeight = 15.sp)
+                    }
+
+                    GlassCard("🐙 توکن‌های توسعه‌دهنده (GitHub & Cloudflare — Keystore)") {
+                        var ghTok by remember { mutableStateOf(vault.githubToken) }
+                        var cfTok by remember { mutableStateOf(vault.cloudflareToken) }
+                        var cfAcc by remember { mutableStateOf(vault.cloudflareAccountId) }
+                        var devMsg by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            OutlinedTextField(value = ghTok, onValueChange = { ghTok = it }, singleLine = true, visualTransformation = PasswordVisualTransformation(), placeholder = { Text("GitHub PAT (ghp_ / github_pat_)", color = Color(0x88CCE6FF)) }, modifier = Modifier.fillMaxWidth())
+                            Spacer(Modifier.height(4.dp))
+                            OutlinedTextField(value = cfTok, onValueChange = { cfTok = it }, singleLine = true, visualTransformation = PasswordVisualTransformation(), placeholder = { Text("Cloudflare API Token", color = Color(0x88CCE6FF)) }, modifier = Modifier.fillMaxWidth())
+                            Spacer(Modifier.height(4.dp))
+                            OutlinedTextField(value = cfAcc, onValueChange = { cfAcc = it }, singleLine = true, placeholder = { Text("Cloudflare Account ID (auto-detected on test)", color = Color(0x88CCE6FF)) }, modifier = Modifier.fillMaxWidth())
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            GlassChip("✓ ذخیره و تست GitHub", Modifier.weight(1f), active = true) {
+                                vault.githubToken = ghTok
+                                CloudDevBridge.testGitHub(ghTok) { r -> devMsg = r.ok to r.text }
+                            }
+                            GlassChip("☁ تست Cloudflare", Modifier.weight(1f)) {
+                                vault.cloudflareToken = cfTok
+                                vault.cloudflareAccountId = cfAcc
+                                CloudDevBridge.testCloudflare(cfTok) { r ->
+                                    devMsg = r.ok to r.text
+                                    if (r.ok && r.data.isNotBlank()) { cfAcc = r.data; vault.cloudflareAccountId = r.data }
+                                }
+                            }
+                        }
+                        devMsg?.let { (ok, m) -> Spacer(Modifier.height(4.dp)); StatusPill(ok, m) }
                     }
 
                     GlassCard("📨 Telegram Bot API (اختیاری — ارسال پست زمان‌بندی‌شده به کانال خودتان)") {

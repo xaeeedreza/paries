@@ -12,8 +12,24 @@ android {
         applicationId = "com.paries.assistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 500
-        versionName = "5.0.0"
+        versionCode = 510
+        versionName = "5.1.0"
+    }
+
+    flavorDimensions += "edition"
+    productFlavors {
+        create("user") {
+            dimension = "edition"
+            buildConfigField("boolean", "IS_OWNER", "false")
+            buildConfigField("String", "EDITION_NAME", "\"USER\"")
+        }
+        create("owner") {
+            dimension = "edition"
+            applicationIdSuffix = ".owner"
+            versionNameSuffix = "-owner"
+            buildConfigField("boolean", "IS_OWNER", "true")
+            buildConfigField("String", "EDITION_NAME", "\"OWNER\"")
+        }
     }
 
     buildTypes {

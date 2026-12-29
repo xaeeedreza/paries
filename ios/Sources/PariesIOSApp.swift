@@ -239,6 +239,10 @@ final class GeminiIOSLiveClient: ObservableObject {
         if let sc = msg["serverContent"] as? [String: Any] {
             if sc["interrupted"] as? Bool == true { audio.flushSpeaker(); currTurn = ""; suppressAudio = false }
             if let it = (sc["inputTranscription"] as? [String: Any])?["text"] as? String, !it.isEmpty {
+                let norm: (String) -> Set<String> = { s in Set(s.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init).filter { $0.count >= 2 }) }
+                let h = norm(it); let m = norm(currTurn + " " + prevTurn)
+                let echoHit = !h.isEmpty && !m.isEmpty && Double(h.intersection(m).count) / Double(h.count) >= 0.55
+                if echoHit { logDiag("ECHO_FILTER dropped self-voice"); return }
                 hadNewInput = true; suppressAudio = false; messages.append(("user", it))
             }
             if let ot = (sc["outputTranscription"] as? [String: Any])?["text"] as? String, !ot.isEmpty {

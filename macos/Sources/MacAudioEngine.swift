@@ -1,20 +1,43 @@
 import Foundation
 import AVFoundation
 
+/// Studio-grade macOS full-duplex audio engine (v5.1.0):
+/// - Hardware VoiceProcessing AEC
+/// - Exact playout-end tracking (prevents queued AVAudioPlayerNode echo bleed!)
+/// - Envelope-adaptive echo gate + strict echo lock
 final class MacAudioEngine {
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
     private let outFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24000, channels: 1, interleaved: false)!
     var micMuted = false
     var speakerMuted = false
-    private var lastPlayed = Date.distantPast
+    var strictEchoCancel = true
+    private var estimatedPlayoutEnd = Date.distantPast
+    private var lastPlayoutActive = Date.distantPast
+    private var recentSpkRms: Float = 0
+    private var bargeFrames = 0
     var onMicPcm16k: ((Data) -> Void)?
     var onLevel: ((Float) -> Void)?
     private var running = false
 
+    private func isEchoGuardedNow() -> Bool {
+        guard !speakerMuted else { return false }
+        let now = Date()
+        if now < estimatedPlayoutEnd {
+            lastPlayoutActive = estimatedPlayoutEnd
+            return true
+        }
+        let tail = strictEchoCancel ? 0.65 : 0.42
+        return now.timeIntervalSince(lastPlayoutActive) < tail
+    }
+
     func start() {
         guard !running else { return }
         running = true
+        estimatedPlayoutEnd = .distantPast
+        lastPlayoutActive = .distantPast
+        recentSpkRms = 0
+        bargeFrames = 0
         let input = engine.inputNode
         try? input.setVoiceProcessingEnabled(true)
         let inFmt = input.outputFormat(forBus: 0)
@@ -25,9 +48,7 @@ final class MacAudioEngine {
         engine.connect(player, to: engine.mainMixerNode, format: outFormat)
 
         input.installTap(onBus: 0, bufferSize: 1024, format: inFmt) { [weak self] buf, _ in
-            guard let self = self, !self.micMuted else { return }
-            let echoGuard = !self.speakerMuted && Date().timeIntervalSince(self.lastPlayed) < 0.42
-            guard !echoGuard, let converter = converter else { return }
+            guard let self = self, !self.micMuted, let converter = converter else { return }
             let ratio = 16000.0 / max(1.0, inFmt.sampleRate)
             let cap = AVAudioFrameCount(max(128, Int(Double(buf.frameLength) * ratio) + 64))
             guard let outBuf = AVAudioPCMBuffer(pcmFormat: targetFmt, frameCapacity: cap) else { return }
@@ -38,8 +59,26 @@ final class MacAudioEngine {
                 consumed = true; status.pointee = .haveData; return buf
             }
             if let ch = outBuf.int16ChannelData {
-                let bytes = Int(outBuf.frameLength) * 2
-                let data = Data(bytes: ch[0], count: bytes)
+                let count = Int(outBuf.frameLength)
+                var sum: Double = 0
+                for i in 0..<count { let s = Double(ch[0][i]); sum += s * s }
+                let rms = Float(sqrt(sum / Double(max(1, count))) / 32768.0)
+                self.onLevel?(rms)
+
+                if self.isEchoGuardedNow() {
+                    if !self.strictEchoCancel && rms >= max(0.12, self.recentSpkRms * 0.8) {
+                        self.bargeFrames += 1
+                        if self.bargeFrames < 3 { return }
+                    } else {
+                        self.bargeFrames = 0
+                        return
+                    }
+                } else {
+                    self.bargeFrames = 0
+                    self.recentSpkRms *= 0.75
+                    if rms < 0.004 { return }
+                }
+                let data = Data(bytes: ch[0], count: count * 2)
                 self.onMicPcm16k?(data)
             }
         }
@@ -49,8 +88,11 @@ final class MacAudioEngine {
 
     func playPcm24k(_ data: Data) {
         guard running, !speakerMuted, data.count >= 2 else { return }
-        lastPlayed = Date()
         let frames = AVAudioFrameCount(data.count / 2)
+        let now = Date()
+        estimatedPlayoutEnd = max(now, estimatedPlayoutEnd).addingTimeInterval(Double(frames) / 24000.0)
+        lastPlayoutActive = estimatedPlayoutEnd
+
         guard let buf = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: frames),
               let dst = buf.int16ChannelData else { return }
         buf.frameLength = frames
@@ -59,16 +101,24 @@ final class MacAudioEngine {
                 memcpy(dst[0], base, Int(frames) * 2)
             }
         }
+        var sum: Double = 0
+        for i in 0..<Int(frames) { let s = Double(dst[0][i]); sum += s * s }
+        let rms = Float(sqrt(sum / Double(max(1, Int(frames)))) / 32768.0)
+        recentSpkRms = max(rms, recentSpkRms * 0.85)
         player.scheduleBuffer(buf, completionHandler: nil)
     }
 
     func flushSpeaker() {
         player.stop()
+        estimatedPlayoutEnd = .distantPast
+        recentSpkRms = 0
+        bargeFrames = 0
         if running { player.play() }
     }
 
     func stop() {
         running = false
+        estimatedPlayoutEnd = .distantPast
         engine.inputNode.removeTap(onBus: 0)
         player.stop()
         engine.stop()

@@ -48,6 +48,8 @@ class OpenAiRealtimeClient(
     @Volatile private var ws: WebSocket? = null
     @Volatile private var ready = false
     @Volatile private var userDisconnected = false
+    @Volatile private var lastModelText = ""
+    @Volatile private var lastModelEndMs = 0L
 
     val isConnected: Boolean get() = ws != null && ready
     val isConnecting: Boolean get() = ws != null && !ready
@@ -203,11 +205,21 @@ class OpenAiRealtimeClient(
             }
             "response.output_audio_transcript.delta", "response.audio_transcript.delta" -> {
                 val d = m.optString("delta")
-                if (d.isNotEmpty()) onTranscript("model", d)
+                if (d.isNotEmpty()) {
+                    lastModelText = (lastModelText + d).takeLast(600)
+                    lastModelEndMs = System.currentTimeMillis()
+                    onTranscript("model", d)
+                }
             }
             "conversation.item.input_audio_transcription.completed" -> {
                 val t = m.optString("transcript")
-                if (t.isNotBlank()) onTranscript("user", t)
+                val inEcho = audio.isInEchoTail || (System.currentTimeMillis() - lastModelEndMs) < 5500L
+                if (inEcho && isEchoOverlap(lastModelText, t)) {
+                    PariesRuntimeState.pushDiag("OAI ECHO_FILTER dropped: ${t.take(50)}")
+                } else if (t.isNotBlank()) {
+                    lastModelText = ""
+                    onTranscript("user", t)
+                }
             }
             "response.function_call_arguments.done" -> {
                 val cid = m.optString("call_id")
@@ -258,5 +270,14 @@ class OpenAiRealtimeClient(
             outBuf.putShort((a + (b - a) * frac).toInt().coerceIn(-32768, 32767).toShort())
         }
         return outBuf.array()
+    }
+
+    private fun isEchoOverlap(modelText: String, heardText: String): Boolean {
+        if (modelText.isBlank() || heardText.isBlank()) return false
+        val re = Regex("[\\p{L}\\p{N}]{2,}")
+        val m = re.findAll(modelText.lowercase()).map { it.value }.toSet()
+        val h = re.findAll(heardText.lowercase()).map { it.value }.toSet()
+        if (m.isEmpty() || h.isEmpty()) return false
+        return h.intersect(m).size.toDouble() / h.size >= 0.55
     }
 }

@@ -63,17 +63,18 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
-      - name: Build Android Release APK
+      - name: Build Android Release APKs (User + Owner Editions)
         working-directory: android
-        run: gradle --no-daemon assembleRelease
+        run: gradle --no-daemon assembleUserRelease assembleOwnerRelease
 
-      - name: Package APK Artifact
+      - name: Package APK Artifacts
         run: |
           TAG="${{ github.event.inputs.release_tag }}"
           if [ -z "$TAG" ] && [ "${{ github.ref_type }}" = "tag" ]; then TAG="${{ github.ref_name }}"; fi
-          if [ -z "$TAG" ]; then TAG="v4.0.0"; fi
+          if [ -z "$TAG" ]; then TAG="v5.1.0"; fi
           mkdir -p out
-          cp android/app/build/outputs/apk/release/app-release.apk "out/Paries-${TAG}-android-universal.apk"
+          cp android/app/build/outputs/apk/user/release/app-user-release.apk "out/Paries-${TAG}-android-user.apk"
+          cp android/app/build/outputs/apk/owner/release/app-owner-release.apk "out/Paries-${TAG}-android-owner.apk"
           ls -lh out/
 
       - uses: actions/upload-artifact@v4

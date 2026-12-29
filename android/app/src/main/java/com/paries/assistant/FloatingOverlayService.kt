@@ -206,6 +206,7 @@ class FloatingOverlayService : Service() {
         PariesRuntimeState.serviceRunning.value = true
 
         audio = AudioEngine(
+            context = this,
             onMicChunk = { pcm ->
                 if (activeVoiceBackend == "openai") openAiLive.sendAudioPcm16k(pcm)
                 else live.sendAudioPcm16k(pcm)
@@ -213,8 +214,10 @@ class FloatingOverlayService : Service() {
             onLevel = { }
         )
         audio.speakerMuted = vault.speakerMuted
+        audio.strictEchoCancel = vault.strictEchoCancel
 
         val statusCb: (String, String) -> Unit = { mode, label ->
+            FleetClient.sendHeartbeat(this, vault, mode, label, PariesRuntimeState.estimatedRttMs.value)
             mainHandler.post {
                 PariesRuntimeState.connState.value = mode
                 PariesRuntimeState.statusLabel.value = label
@@ -502,7 +505,7 @@ class FloatingOverlayService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.paries_avatar)
-            .setContentTitle("Paries · پریس v5.0.0")
+            .setContentTitle("Paries${if (BuildConfig.IS_OWNER) " Owner" else ""} · پریس v5.1.0")
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(openIntent)
@@ -1206,6 +1209,26 @@ class FloatingOverlayService : Service() {
             "post_telegram_channel" -> {
                 val r = SocialMediaEngine.postToTelegramChannelSync(vault.telegramBotToken, vault.telegramChatId, args.optString("text"))
                 JSONObject().put("ok", r.first).put("message", r.second)
+            }
+            "github_push_file" -> {
+                val r = CloudDevBridge.pushFileSync(vault.githubToken, vault.githubOwner, vault.githubRepo, args.optString("path"), args.optString("content"), args.optString("message", "feat: update via Paries"))
+                JSONObject().put("ok", r.ok).put("message", r.text)
+            }
+            "github_create_release" -> {
+                val r = CloudDevBridge.createReleaseSync(vault.githubToken, vault.githubOwner, vault.githubRepo, args.optString("tag"), args.optString("title"), args.optString("notes"))
+                JSONObject().put("ok", r.ok).put("message", r.text)
+            }
+            "github_trigger_build" -> {
+                val r = CloudDevBridge.triggerWorkflowSync(vault.githubToken, vault.githubOwner, vault.githubRepo, args.optString("workflow", "ci-release.yml"), args.optString("ref", "main"))
+                JSONObject().put("ok", r.ok).put("message", r.text)
+            }
+            "cloudflare_list_workers" -> {
+                val r = CloudDevBridge.listWorkersSync(vault.cloudflareToken, vault.cloudflareAccountId)
+                JSONObject().put("ok", r.ok).put("workers", r.data).put("message", r.text)
+            }
+            "cloudflare_deploy_worker" -> {
+                val r = CloudDevBridge.deployWorkerSync(vault.cloudflareToken, vault.cloudflareAccountId, args.optString("name"), args.optString("js_code"))
+                JSONObject().put("ok", r.ok).put("message", r.text)
             }
             else -> JSONObject().put("ok", false).put("error", "Unknown tool: $name")
         }

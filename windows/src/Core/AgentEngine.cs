@@ -96,11 +96,23 @@ public sealed class AgentEngine : IAsyncDisposable
 
     private void OnMicChunk(byte[] pcm)
     {
-        // Hardened 420ms post-speaker echo guard stops laptop speaker reverb from re-triggering FastVad parrot loops!
-        bool echoGuard = !Settings.SpeakerMuted && (Speaker.IsPlaying || (DateTime.UtcNow - Speaker.LastPlayedUtc).TotalMilliseconds < 420);
-        if (_activeVoiceBackend == "openai" && _oaiLive?.IsOpen == true && !echoGuard) _ = _oaiLive.SendAudio16kAsync(pcm);
-        if (_activeVoiceBackend != "openai" && _live?.IsOpen == true && !echoGuard) _ = _live.SendAudioAsync(pcm);
-        if (_stt?.IsOpen == true && !echoGuard && (Settings.InstantMode || Settings.LiveDictation)) _ = _stt.SendAudioAsync(pcm);
+        // Playout-aware strict anti-echo gate (tracks real buffered PCM duration + 650ms reverb tail!)
+        bool echoGuard = !Settings.SpeakerMuted && Speaker.IsInEchoTail(650);
+        if (echoGuard) return;
+        if (_activeVoiceBackend == "openai" && _oaiLive?.IsOpen == true) _ = _oaiLive.SendAudio16kAsync(pcm);
+        if (_activeVoiceBackend != "openai" && _live?.IsOpen == true) _ = _live.SendAudioAsync(pcm);
+        if (_stt?.IsOpen == true && (Settings.InstantMode || Settings.LiveDictation)) _ = _stt.SendAudioAsync(pcm);
+    }
+
+    public static bool IsEchoOverlap(string modelText, string heardText)
+    {
+        if (string.IsNullOrWhiteSpace(modelText) || string.IsNullOrWhiteSpace(heardText)) return false;
+        static HashSet<string> Tokens(string s) =>
+            new(System.Text.RegularExpressions.Regex.Matches(s.ToLowerInvariant(), @"[\p{L}\p{N}]+").Select(m => m.Value).Where(t => t.Length >= 2));
+        var m = Tokens(modelText);
+        var h = Tokens(heardText);
+        if (m.Count == 0 || h.Count == 0) return false;
+        return h.Intersect(m).Count() / (double)h.Count >= 0.55;
     }
 
     /// <summary>Token-overlap parrot detector to kill self-triggering repeated replies when no new user input or tool occurred.</summary>
@@ -165,6 +177,12 @@ public sealed class AgentEngine : IAsyncDisposable
         {
             if (!string.IsNullOrWhiteSpace(t))
             {
+                bool inEcho = Speaker.IsInEchoTail(900) || (DateTime.UtcNow - _lastModelSpeechUtc).TotalMilliseconds < 5500;
+                if (inEcho && (IsEchoOverlap(_currentTurnModelText, t) || IsEchoOverlap(_prevTurnModelText, t)))
+                {
+                    AgentLog.Write("ECHO_FILTER", $"Dropped self-voice transcript: {t}");
+                    return;
+                }
                 _hadNewUserOrToolSinceLastReply = true;
                 _suppressCurrentTurnAudio = false;
                 _goalCts?.Cancel(); // User spoke a new command -> interrupt background autonomous goal cleanly!

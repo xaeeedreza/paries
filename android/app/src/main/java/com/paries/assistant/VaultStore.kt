@@ -104,6 +104,32 @@ class VaultStore(context: Context) {
         get() = prefs.getString("tg_chat_id", "") ?: ""
         set(v) { prefs.edit().putString("tg_chat_id", v.trim()).apply() }
 
+    /** Strict Acoustic Echo Lock: blocks mic completely while speaker is emitting + reverb tail (prevents self-prompt loops even right next to loud speaker!). */
+    var strictEchoCancel: Boolean
+        get() = prefs.getBoolean("strict_echo_cancel", true)
+        set(v) { prefs.edit().putBoolean("strict_echo_cancel", v).apply() }
+
+    /** Encrypted GitHub + Cloudflare Developer Tokens (never committed to Git). */
+    var githubToken: String
+        get() = prefs.getString("github_pat", "") ?: ""
+        set(v) { prefs.edit().putString("github_pat", v.trim()).apply() }
+
+    var githubOwner: String
+        get() = prefs.getString("github_owner", "") ?: ""
+        set(v) { prefs.edit().putString("github_owner", v.trim()).apply() }
+
+    var githubRepo: String
+        get() = prefs.getString("github_repo", "") ?: ""
+        set(v) { prefs.edit().putString("github_repo", v.trim()).apply() }
+
+    var cloudflareToken: String
+        get() = prefs.getString("cf_api_token", "") ?: ""
+        set(v) { prefs.edit().putString("cf_api_token", v.trim()).apply() }
+
+    var cloudflareAccountId: String
+        get() = prefs.getString("cf_account_id", "") ?: ""
+        set(v) { prefs.edit().putString("cf_account_id", v.trim()).apply() }
+
     fun cycleVoice(): String {
         val ids = PariesVoices.ALL.map { it.id }
         val next = ids[(ids.indexOf(voice) + 1) % ids.size]
