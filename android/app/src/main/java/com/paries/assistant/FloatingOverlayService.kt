@@ -72,6 +72,10 @@ object PariesRuntimeState {
     val transcript = MutableStateFlow<List<Pair<String, String>>>(emptyList())
     val lastGeneratedImage = MutableStateFlow<Bitmap?>(null)
     val estimatedRttMs = MutableStateFlow(0L)
+    val micLevel = MutableStateFlow(0f)
+    val micSourceActive = MutableStateFlow("—")
+    val micSentCount = MutableStateFlow(0L)
+    val micEchoBlockedCount = MutableStateFlow(0L)
     val activeThreadId = MutableStateFlow("home_default")
     val diagLog = MutableStateFlow<List<String>>(emptyList())
 
@@ -218,6 +222,7 @@ class FloatingOverlayService : Service() {
         audio.loudspeakerOn = vault.loudspeakerOn
         audio.volumeGain = vault.volumeGain
         audio.strictEchoCancel = vault.strictEchoCancel
+        audio.micSourceMode = vault.micSourceMode
 
         val statusCb: (String, String) -> Unit = { mode, label ->
             FleetClient.sendHeartbeat(this, vault, mode, label, PariesRuntimeState.estimatedRttMs.value)
@@ -398,6 +403,8 @@ class FloatingOverlayService : Service() {
             ACTION_REFRESH_UI -> {
                 audio.loudspeakerOn = vault.loudspeakerOn
                 audio.volumeGain = vault.volumeGain
+                audio.strictEchoCancel = vault.strictEchoCancel
+                audio.micSourceMode = vault.micSourceMode
                 audio.applyOutputRoute()
                 orbRoot?.alpha = vault.orbOpacity
                 if (vault.floatingOrbEnabled && Settings.canDrawOverlays(this) && orbRoot == null) {
@@ -512,7 +519,7 @@ class FloatingOverlayService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.paries_avatar)
-            .setContentTitle("Paries${if (BuildConfig.IS_OWNER) " Owner" else ""} · پریس v5.2.0")
+            .setContentTitle("Paries${if (BuildConfig.IS_OWNER) " Owner" else ""} · پریس v5.2.1")
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(openIntent)

@@ -216,7 +216,7 @@ class OpenAiRealtimeClient(
             }
             "conversation.item.input_audio_transcription.completed" -> {
                 val t = m.optString("transcript")
-                val inEcho = audio.isInEchoTail || (System.currentTimeMillis() - lastModelEndMs) < 5500L
+                val inEcho = audio.isInEchoTail || (System.currentTimeMillis() - lastModelEndMs) < 1500L
                 if (inEcho && isEchoOverlap(lastModelText, t)) {
                     PariesRuntimeState.pushDiag("OAI ECHO_FILTER dropped: ${t.take(50)}")
                 } else if (t.isNotBlank()) {
@@ -280,7 +280,7 @@ class OpenAiRealtimeClient(
         val re = Regex("[\\p{L}\\p{N}]{2,}")
         val m = re.findAll(modelText.lowercase()).map { it.value }.toSet()
         val h = re.findAll(heardText.lowercase()).map { it.value }.toSet()
-        if (m.isEmpty() || h.isEmpty()) return false
-        return h.intersect(m).size.toDouble() / h.size >= 0.55
+        if (m.size < 2 || h.size < 2) return false
+        return h.intersect(m).size.toDouble() / h.size >= 0.82
     }
 }

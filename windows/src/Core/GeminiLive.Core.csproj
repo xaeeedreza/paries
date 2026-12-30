@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>GeminiLive.Core</RootNamespace>
     <AssemblyName>GeminiLive.Core</AssemblyName>
-    <Version>5.2.0</Version>
+    <Version>5.2.1</Version>
     <LangVersion>latest</LangVersion>
     <NoWarn>$(NoWarn);CA1416;CS8618</NoWarn>
   </PropertyGroup>

@@ -218,6 +218,10 @@ private fun PariesScreen(
     val camPreview by PariesRuntimeState.cameraPreview.collectAsState()
     val genImage by PariesRuntimeState.lastGeneratedImage.collectAsState()
     val svcRunning by PariesRuntimeState.serviceRunning.collectAsState()
+    val micLevel by PariesRuntimeState.micLevel.collectAsState()
+    val micSourceActive by PariesRuntimeState.micSourceActive.collectAsState()
+    val micSentCount by PariesRuntimeState.micSentCount.collectAsState()
+    val micEchoBlockedCount by PariesRuntimeState.micEchoBlockedCount.collectAsState()
 
     var tab by remember { mutableStateOf("home") }
     var cmd by remember { mutableStateOf("") }
@@ -554,6 +558,56 @@ private fun PariesScreen(
                         ) {
                             Text(btnText, fontWeight = FontWeight.Bold, maxLines = 1, fontSize = 12.5.sp)
                         }
+                    }
+                }
+
+                if (connState == "connected" || connState == "connecting") {
+                    Spacer(Modifier.height(6.dp))
+                    val barPct = (micLevel * 8f).coerceIn(0.03f, 1f)
+                    val meterColor = when {
+                        micLevel > 0.04f -> Color(0xFF22E58B)
+                        micLevel > 0.008f -> Color(0xFF00E5FF)
+                        else -> Color(0x55FFFFFF)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0x44072855))
+                            .border(1.dp, Color(0x5500E5FF), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "🎙 $micSourceActive",
+                            color = if (micLevel > 0.015f) Color(0xFF22E58B) else Color(0xFFD8EEFF),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color(0x33FFFFFF))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(barPct)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(meterColor)
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "ارسال:$micSentCount · اکو:$micEchoBlockedCount",
+                            color = Color(0xFFBBDDF7),
+                            fontSize = 9.5.sp,
+                            maxLines = 1
+                        )
                     }
                 }
 
@@ -1165,8 +1219,9 @@ private fun PariesScreen(
                         relayMsg?.let { (ok, msg) -> Spacer(Modifier.height(6.dp)); StatusPill(ok, msg) }
                     }
 
-                    GlassCard("🔊 بلندی صدا، اسپیکر و حذف اکو (Anti-Echo DSP v5.1.1)") {
+                    GlassCard("🔊 بلندی صدا، میکروفون و حذف اکو (Zero-Deafness DSP v5.2.1)") {
                         var strictAec by remember { mutableStateOf(vault.strictEchoCancel) }
+                        var micMode by remember { mutableStateOf(vault.micSourceMode) }
                         SwitchRow("پخش از اسپیکر اصلی (Loudspeaker — رفع مشکل صدای ضعیف!)", loudspeakerOn) {
                             loudspeakerOn = it
                             vault.loudspeakerOn = it
@@ -1178,12 +1233,27 @@ private fun PariesScreen(
                             onValueChange = { volumeGain = it; vault.volumeGain = it; onRefreshOverlay() },
                             valueRange = 1.0f..2.2f
                         )
-                        SwitchRow("قفل سخت‌گیرانه ضد بازگشت صدا (حتی کنار اسپیکر!)", strictAec) {
+                        Text("منبع میکروفون (اگر گوشی در تماس صدا را نمی‌گیرد روی «MIC خام» یا «هوشمند» بگذارید):", color = Color(0xFFD8EEFF), fontSize = 11.sp)
+                        Spacer(Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+                            GlassChip("هوشمند Auto", Modifier.weight(1f), active = micMode == "auto") {
+                                micMode = "auto"; vault.micSourceMode = "auto"; onReconnect()
+                            }
+                            GlassChip("AEC ارتباطی", Modifier.weight(1f), active = micMode == "voice_comm") {
+                                micMode = "voice_comm"; vault.micSourceMode = "voice_comm"; onReconnect()
+                            }
+                            GlassChip("MIC خام", Modifier.weight(1f), active = micMode == "mic_raw") {
+                                micMode = "mic_raw"; vault.micSourceMode = "mic_raw"; onReconnect()
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        SwitchRow("قفل سخت‌گیرانه ضد بازگشت صدا (محیط پرسروصدا / کنار اسپیکر)", strictAec) {
                             strictAec = it
                             vault.strictEchoCancel = it
+                            onRefreshOverlay()
                             onReconnect()
                         }
-                        Text("اصلاح v5.1.1: در حالت MODE_IN_COMMUNICATION خروجی دیگر به گوشی‌کوچک (Earpiece) نمی‌رود و مستقیم روی اسپیکر اصلی یا هندزفری متصل پخش می‌شود.", color = Color(0xFFBBDDF7), fontSize = 10.5.sp, lineHeight = 15.sp)
+                        Text("اصلاح v5.2.1: حذف قفل ۲برابری اکو، ارسال پیوسته PCM به VAD جمینای، حذف فیلتر معیوب ZCR (برای حروف س/ش/ص)، فالبک خودکار به MIC در اندروید ۸ (SM-A720F) و نمایش زنده میتر میکروفون در صفحه اصلی.", color = Color(0xFFBBDDF7), fontSize = 10.5.sp, lineHeight = 15.sp)
                     }
 
                     GlassCard("🐙 توکن‌های توسعه‌دهنده (GitHub & Cloudflare — Keystore)") {

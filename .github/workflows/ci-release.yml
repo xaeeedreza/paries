@@ -29,12 +29,14 @@ jobs:
         run: |
           $tag = "${{ github.event.inputs.release_tag }}"
           if (-not $tag -and "${{ github.ref_type }}" -eq "tag") { $tag = "${{ github.ref_name }}" }
-          if (-not $tag) { $tag = "v5.1.1" }
+          if (-not $tag) { $tag = "v5.2.1" }
           New-Item -ItemType Directory -Force -Path dist/win-user, dist/win-owner, out | Out-Null
-          dotnet publish windows/src/App/GeminiLive.App.csproj -c Release -r win-x64 --self-contained true -p:PariesEdition=user -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/win-user
-          Copy-Item windows/blender_bridge/paries_bridge_autostart.py dist/win-user/paries_bridge_autostart.py -Force
-          Copy-Item dist/win-user/Paries.exe "out/Paries-$tag-windows-x64-user.exe" -Force
-          Compress-Archive -Path dist/win-user/* -DestinationPath "out/Paries-$tag-windows-x64-user.zip" -Force
+          if ("${{ github.repository }}" -ne "xaeeedreza/paries-owner-releases") {
+            dotnet publish windows/src/App/GeminiLive.App.csproj -c Release -r win-x64 --self-contained true -p:PariesEdition=user -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/win-user
+            Copy-Item windows/blender_bridge/paries_bridge_autostart.py dist/win-user/paries_bridge_autostart.py -Force
+            Copy-Item dist/win-user/Paries.exe "out/Paries-$tag-windows-x64-user.exe" -Force
+            Compress-Archive -Path dist/win-user/* -DestinationPath "out/Paries-$tag-windows-x64-user.zip" -Force
+          }
 
           # Only build OWNER binaries in private repo runs (never expose owner artifacts publicly!)
           if ("${{ github.repository }}" -eq "xaeeedreza/paries-owner-releases") {
@@ -243,6 +245,7 @@ jobs:
           # Paries · پریس __TAG__ — Public USER Suite (Win / Android / Linux / macOS / iOS)
 
           ## تغییرات کلیدی در __TAG__
+          - **رفع قطعی مشکل نشنیدن صدای کاربر در اندروید (Zero-Deafness DSP v5.2.1):** حذف قفل ۲برابری اکو (علت اصلی کر شدن ۲.۷ ثانیه‌ای میکروفون بعد از هر پاسخ)، ارسال پیوسته PCM به VAD جمینای (حذف گیت قطع صوت و جایگزینی با سکوت پیوسته در حین پخش اسپیکر)، حذف فیلتر معیوب ZCR که حروف فارسی (س/ش/ص/ف/خ/چ) را می‌برید، فالبک خودکار دومرحله‌ای روی اندروید ۸ (Samsung `SM-A720F`: `VOICE_COMM` ← `MIC` ← `MODE_NORMAL`)، حذف `setSessionId` اجباری روی `AudioTrack` اندروید زیر ۱۰، انتخابگر ۳حالته منبع میکروفون (`Auto / AEC / MIC خام`)، پنجره باریک‌تر فیلتر اکو (`1.5s / 82%`) بدون `return` غیرمحلی و **میتر زنده میکروفون + شمارنده ارسال/اکو** در صفحه اصلی.
           - **مدل‌های جدید Gemini 4 روی همه پلتفرم‌ها:** افزودن `gemini-4-helium`، `gemini-4-neon`، `gemini-4-carbon`، `gemini-4-hydrogen`، `gemini-3.8-flash` و `gemini-3.1-pro-preview` به‌همراه **انتخاب مدل پاسخ صوتی زنده** (`gemini-4-live`, `gemini-3.8-live-extended-thinking`, `gemini-3.8-live`, `gemini-2.5-flash-native-audio-preview-12-2025`) و عمق تفکر (`minimal|low|medium|high`).
           - **کدنویسی جریانی فوق‌سریع (`SSE Streaming`) + پیش‌نمایش زنده داخلی (`WebView2`):** رفع مشکل کد ننوشتن در ویندوز و کندی در گوشی؛ استریم کد همزمان با تولید (`< 1s` اولین توکن) + **View داخلی Chromium در ویندوز** + **WebView تمام‌دسترسی تمام‌صفحه در اندروید**.
           - **چندگفت‌وگویی (`New Conversation`) در خانه و استودیو:** ساخت، جابه‌جایی و حفظ مستقل تاریخچه و کد در هر گفت‌وگو + **تماس صوتی زنده داخل همان کانورسیشن**.

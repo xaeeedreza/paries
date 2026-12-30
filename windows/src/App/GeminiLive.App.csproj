@@ -15,7 +15,7 @@
     <Product Condition="'$(PariesEdition)' != 'owner'">Paries — پریس</Product>
     <Title Condition="'$(PariesEdition)' == 'owner'">Paries Owner · دستیار و استودیو مالک</Title>
     <Title Condition="'$(PariesEdition)' != 'owner'">Paries · دستیار صوتی لایو</Title>
-    <Version>5.2.0</Version>
+    <Version>5.2.1</Version>
     <ApplicationIcon>Assets\paries.ico</ApplicationIcon>
     <NoWarn>$(NoWarn);CA1416;CS8618</NoWarn>
   </PropertyGroup>

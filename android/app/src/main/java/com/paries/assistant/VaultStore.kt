@@ -169,6 +169,11 @@ class VaultStore(context: Context) {
         get() = prefs.getBoolean("strict_echo_cancel", false)
         set(v) { prefs.edit().putBoolean("strict_echo_cancel", v).apply() }
 
+    /** Mic capture source: "auto" (VOICE_COMM with dead-HAL auto-fallback to MIC), "voice_comm", or "mic_raw". */
+    var micSourceMode: String
+        get() = prefs.getString("mic_source_mode", "auto") ?: "auto"
+        set(v) { prefs.edit().putString("mic_source_mode", v).apply() }
+
     /** Encrypted GitHub + Cloudflare Developer Tokens (never committed to Git). */
     var githubToken: String
         get() = prefs.getString("github_pat", "") ?: ""

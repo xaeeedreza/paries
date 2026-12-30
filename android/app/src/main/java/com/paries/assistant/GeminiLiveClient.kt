@@ -287,8 +287,8 @@ class GeminiLiveClient(
     fun sendImageJpeg(jpeg: ByteArray) {
         if (!setupCompleted) return
         val sock = ws ?: return
-        // Voice-First Priority Lane: drop stale video/screen frames if WS queue > 96KB!
-        if (sock.queueSize() > 96_000L) {
+        // Voice-First Priority Lane: drop stale video/screen frames if WS queue > 36KB so voice owns the pipe!
+        if (sock.queueSize() > 36_000L) {
             PariesRuntimeState.pushDiag("BACKPRESSURE: dropped frame (${jpeg.size}B, q=${sock.queueSize()})")
             return
         }
@@ -390,20 +390,20 @@ class GeminiLiveClient(
                 audio.flushSpeaker()
             }
             sc.optJSONObject("inputTranscription")?.optString("text")?.takeIf { it.isNotBlank() }?.let { txt ->
-                // Semantic Self-Echo Rejection Filter (3rd defense layer after Hardware AEC + Playout Gate!)
-                val inEchoWindow = audio.isInEchoTail || (System.currentTimeMillis() - lastModelEndMs) < 5500L
+                // Narrow Self-Echo Rejection Filter (only current/last reply within 1.5s & >=82% word overlap!)
+                // Uses local boolean instead of non-local `return` so modelTurn/turnComplete are NEVER skipped.
+                val inEchoWindow = audio.isInEchoTail || (System.currentTimeMillis() - lastModelEndMs) < 1500L
                 val isSelfEcho = inEchoWindow && (
                     isEchoOverlap(currTurnText, txt) ||
-                    isEchoOverlap(prevTurnText, txt) ||
-                    synchronized(recentModelHistory) { recentModelHistory.any { isEchoOverlap(it, txt) } }
+                    isEchoOverlap(prevTurnText, txt)
                 )
                 if (isSelfEcho) {
                     PariesRuntimeState.pushDiag("ECHO_FILTER dropped self-voice transcript: ${txt.take(60)}")
-                    return
+                } else {
+                    hadNewInputOrTool = true
+                    suppressAudio = false
+                    onTranscript("user", txt)
                 }
-                hadNewInputOrTool = true
-                suppressAudio = false
-                onTranscript("user", txt)
             }
             sc.optJSONObject("outputTranscription")?.optString("text")?.takeIf { it.isNotBlank() }?.let {
                 currTurnText += it
@@ -454,9 +454,9 @@ class GeminiLiveClient(
         val re = Regex("[\\p{L}\\p{N}]{2,}")
         val m = re.findAll(modelText.lowercase()).map { it.value }.toSet()
         val h = re.findAll(heardText.lowercase()).map { it.value }.toSet()
-        if (m.isEmpty() || h.isEmpty()) return false
-        // Reject if >=55% of words heard match the AI's own recent speech!
-        return h.intersect(m).size.toDouble() / h.size >= 0.55
+        // Require >=2 heard words AND >=82% overlap so short Persian replies ("بله", "صدام میاد") are NEVER dropped!
+        if (m.size < 2 || h.size < 2) return false
+        return h.intersect(m).size.toDouble() / h.size >= 0.82
     }
 
     private fun buildSetupJson(isReconnect: Boolean): JSONObject {
@@ -505,9 +505,9 @@ class GeminiLiveClient(
                     "automaticActivityDetection",
                     JSONObject()
                         .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
-                        .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
-                        .put("prefixPaddingMs", 60)
-                        .put("silenceDurationMs", if (vault.strictEchoCancel) 300 else 220)
+                        .put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW")
+                        .put("prefixPaddingMs", 200)
+                        .put("silenceDurationMs", if (vault.strictEchoCancel) 420 else 560)
                 )
             )
             .put("contextWindowCompression", JSONObject().put("slidingWindow", JSONObject()))
